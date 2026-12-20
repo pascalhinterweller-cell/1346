@@ -9,7 +9,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Inventur">
 <meta name="format-detection" content="telephone=no">
-<meta name="inventur-version" content="v7">
+<meta name="inventur-version" content="v8">
 <link rel="icon" type="image/png" sizes="192x192" href="@@icons/icon-192.png@@">
 <link rel="apple-touch-icon" href="@@icons/apple-touch-icon.png@@">
 <style>
@@ -23,24 +23,18 @@
   <button type="button" id="update-balken" class="update-balken versteckt" aria-live="polite">Neue Version verfügbar – tippen zum Laden</button>
 
   <!-- Reiter 1: Erfassen -->
-  <section id="seite-erfassen" class="seite seite-erfassen" data-modus="scan" data-schritt="ohne">
-
-    <!-- Ohne Hersteller: nur diese Aufforderung -->
-    <div id="ohne-hersteller" class="ohne-hersteller">
-      <p class="ohne-text">Für welchen Hersteller wird gezählt?</p>
-      <button type="button" id="btn-hersteller-waehlen" class="knopf knopf-haupt knopf-breit knopf-gross">Hersteller wählen</button>
-    </div>
+  <section id="seite-erfassen" class="seite seite-erfassen" data-modus="scan" data-schritt="nummer">
 
     <div class="erf-kopf">
-      <!-- Bestätigung nach dem Speichern: steht kurz an Stelle des Herstellers -->
+      <!-- Bestätigung nach dem Speichern: steht kurz an Stelle des Lieferanten -->
       <div id="erfolg" class="erfolg versteckt" role="status" aria-live="polite">
         <span class="erfolg-text"><span id="erfolg-haupt" class="erfolg-haupt"></span><small id="erfolg-zusatz"></small></span>
         <button type="button" id="btn-rueckgaengig" class="knopf erfolg-knopf">Rückgängig</button>
       </div>
-      <button type="button" id="hersteller-anzeige" class="hersteller-anzeige">
+      <button type="button" id="lieferant-anzeige" class="hersteller-anzeige">
         <span class="ha-text">
-          <span class="ha-label">Hersteller</span>
-          <span id="hersteller-aktiv" class="ha-name">–</span>
+          <span class="ha-label">Lieferant</span>
+          <span id="lieferant-aktiv" class="ha-name">automatisch</span>
         </span>
         <span class="ha-wechseln">ändern</span>
       </button>
@@ -87,13 +81,17 @@
                  autocorrect="off" spellcheck="false" enterkeyhint="next" maxlength="250">
           <button type="button" id="btn-weiter" class="knopf knopf-haupt">Weiter</button>
         </div>
+        <div id="vorschlaege" class="vorschlaege versteckt" aria-label="Vorschläge aus der Artikelliste"></div>
       </div>
 
-      <!-- Erkannte / getippte Nummer: antippen = korrigieren -->
+      <!-- Erkannter / getippter Artikel: antippen = Nummer korrigieren -->
       <div id="nummer-box" class="nummer-box">
         <button type="button" id="nummer-anzeige" class="nummer-anzeige">
-          <span class="nummer-kopf"><span class="nummer-label">Artikelnummer</span><span class="nummer-aendern">ändern</span></span>
-          <span id="nummer-wert" class="nummer-wert"></span>
+          <span class="nummer-kopf"><span id="nummer-wert" class="nummer-wert"></span><span class="nummer-aendern">ändern</span></span>
+          <span id="artikel-text" class="artikel-text"></span>
+          <span id="artikel-meta" class="artikel-meta"></span>
+          <span id="artikel-warnung" class="artikel-warnung versteckt"></span>
+          <span id="artikel-hinweis" class="artikel-hinweis"></span>
         </button>
         <button type="button" id="btn-verwerfen" class="knopf knopf-neutral knopf-quadrat" aria-label="Diese Nummer verwerfen">✕</button>
       </div>
@@ -117,9 +115,24 @@
       </button>
 
       <div id="eingabe" class="eingabe-block">
-        <div id="stueck-zeile" class="stueck-zeile">
-          <span class="stueck-label" id="stueck-label">Stückzahl</span>
-          <span id="f-stueck" class="stueck-feld" role="status" aria-live="polite" aria-labelledby="stueck-label"></span>
+        <!-- Zähleinheit groß und unverwechselbar; bei unbekannten Artikeln/Foto antippen = Einheit ändern -->
+        <button type="button" id="zaehl-banner" class="zaehl-banner">
+          <span class="zb-links">
+            <span class="zb-label">Zählen in:</span>
+            <span class="zb-zeile"><span id="zb-einheit" class="zb-einheit"></span> <span id="zb-inhalt" class="zb-inhalt"></span></span>
+          </span>
+          <span id="zb-ergebnis" class="zb-ergebnis" role="status" aria-live="polite"></span>
+          <span id="zb-aendern" class="zb-aendern versteckt">ändern</span>
+        </button>
+        <div id="mengen" class="mengen">
+          <button type="button" id="feld-gezaehlt" class="mengen-feld aktiv" aria-pressed="true">
+            <span class="mf-label">Gezählt</span>
+            <span class="mf-zeile"><span id="f-stueck" class="mf-wert"></span><span id="mf-einheit" class="mf-einheit"></span></span>
+          </button>
+          <button type="button" id="feld-lose" class="mengen-feld" aria-pressed="false">
+            <span class="mf-label">+ lose</span>
+            <span class="mf-zeile"><span id="f-lose" class="mf-wert"></span><span id="mf-lose-einheit" class="mf-einheit"></span></span>
+          </button>
         </div>
         <div id="tasten" class="tasten">
           <button type="button" class="taste" data-ziffer="1">1</button>
@@ -136,6 +149,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5h13v14H8l-6-7zM12 9l6 6M18 9l-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg>
             </button>
             <button type="button" class="taste" data-ziffer="0">0</button>
+            <button type="button" id="btn-komma" class="taste taste-komma versteckt" aria-label="Komma">,</button>
             <button type="button" id="btn-speichern" class="taste taste-speichern">Speichern</button>
           </div>
         </div>
@@ -143,17 +157,22 @@
     </div>
   </section>
 
-  <!-- Reiter 2: Hersteller -->
-  <section id="seite-hersteller" class="seite versteckt">
-    <h1 class="titel">Hersteller wählen</h1>
-    <p class="hinweis">Gilt für alles, was danach erfasst wird.</p>
-    <div id="hersteller-liste" class="hersteller-liste"></div>
+  <!-- Reiter 2: Lieferant (optional) -->
+  <section id="seite-lieferant" class="seite versteckt">
+    <h1 class="titel">Lieferant (freiwillig)</h1>
+    <p class="hinweis">Bei Nummern aus der Artikelliste kommt der Lieferant automatisch. Ein hier gewählter Lieferant
+      steht bei doppelten Nummern und Vorschlägen oben und wird bei unbekannten Nummern eingetragen.</p>
+    <div id="lieferant-auto" class="lieferant-liste"></div>
 
-    <h2 class="abschnitt">Neuer Hersteller</h2>
-    <div class="zeile">
-      <input id="f-hersteller-neu" class="eingabe" type="text" autocomplete="off" maxlength="60"
-             enterkeyhint="done" placeholder="Name" aria-label="Name des neuen Herstellers">
-      <button type="button" id="btn-hersteller-neu" class="knopf knopf-neutral">Hinzufügen</button>
+    <h2 class="abschnitt versteckt" id="lieferant-liste-titel">Aus der Artikelliste</h2>
+    <div id="lieferant-liste" class="lieferant-liste"></div>
+
+    <h2 class="abschnitt">Eigene Einträge</h2>
+    <div id="lieferant-eigene" class="lieferant-liste"></div>
+    <div class="zeile zeile-neu">
+      <input id="f-lieferant-neu" class="eingabe" type="text" autocomplete="off" maxlength="60"
+             enterkeyhint="done" placeholder="Name" aria-label="Name des neuen Lieferanten">
+      <button type="button" id="btn-lieferant-neu" class="knopf knopf-neutral">Hinzufügen</button>
     </div>
   </section>
 
@@ -167,6 +186,14 @@
 
     <details class="weiteres">
       <summary>Einstellungen</summary>
+      <div class="einstellung einstellung-liste">
+        <div class="einstellung-text">
+          <div class="einstellung-label">Artikelliste</div>
+          <div id="artikelliste-stand" class="artikelliste-stand"></div>
+        </div>
+        <button type="button" id="btn-artikelliste" class="knopf knopf-neutral">Artikelliste laden</button>
+        <input id="f-artikelliste" type="file" accept=".json,application/json" class="versteckt" tabindex="-1">
+      </div>
       <div class="einstellung">
         <div class="einstellung-text">
           <div class="einstellung-label">Name / Gerät</div>
@@ -186,9 +213,9 @@
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5v14M7 5v14M11 5v14M14 5v14M18 5v14M21 5v14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
     <span>Erfassen</span>
   </button>
-  <button type="button" class="reiter-knopf" data-seite="hersteller">
+  <button type="button" class="reiter-knopf" data-seite="lieferant">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21V10l6 4v-4l6 4V4h6v17z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
-    <span>Hersteller</span>
+    <span>Lieferant</span>
   </button>
   <button type="button" class="reiter-knopf" data-seite="liste">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>

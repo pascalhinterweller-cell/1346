@@ -11,6 +11,8 @@
   --gruen: #116b2f;        /* nur Erfolg */
   --rot: #b3201a;          /* nur Löschen / Fehler */
   --rot-hell: #fdeceb;
+  --gelb: #ffc53d;         /* nur Zähleinheit „Verpackung“ (nicht Stück!) */
+  --hinweis-text: #7a4b00;
   --abstand: 6px;
   --taste: clamp(56px, 9vh, 84px);
   --oben: env(safe-area-inset-top, 0px);
@@ -134,13 +136,6 @@ main {
   padding-bottom: var(--abstand);
 }
 
-.ohne-hersteller { margin: auto 0; padding: 12px 0; text-align: center; }
-.ohne-text { margin: 0 0 20px; font-size: 26px; font-weight: 800; }
-.seite-erfassen:not([data-schritt="ohne"]) .ohne-hersteller,
-.seite-erfassen[data-schritt="ohne"] .erf-kopf,
-.seite-erfassen[data-schritt="ohne"] .buehne,
-.seite-erfassen[data-schritt="ohne"] .erf-unten { display: none; }
-
 .erf-kopf { display: flex; flex-direction: column; gap: var(--abstand); flex: 0 0 auto; }
 
 /* Aktiver Hersteller */
@@ -165,6 +160,10 @@ main {
 .ha-text { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
 .ha-label { flex: 0 0 auto; font-size: 18px; opacity: .85; }
 .ha-name { font-size: 24px; font-weight: 800; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hersteller-anzeige.automatisch .ha-name { font-weight: 400; opacity: .85; }
+/* Beim Zählen steht der Lieferant beim Artikel – oben nur noch die Bestätigung */
+.seite-erfassen[data-schritt="stueck"] .hersteller-anzeige,
+.seite-erfassen[data-schritt="foto"] .hersteller-anzeige { display: none; }
 .ha-wechseln {
   flex: 0 0 auto;
   padding: 6px 12px;
@@ -233,7 +232,7 @@ main {
 
 /* Bühne: Kamera / Handeingabe / Nummer / Foto */
 .buehne { position: relative; flex: 1 1 0; min-height: 64px; min-width: 0; }
-.seite-erfassen[data-modus="hand"][data-schritt="nummer"] .buehne { flex: 0 0 auto; }
+.seite-erfassen[data-modus="hand"][data-schritt="nummer"] .buehne { display: flex; flex-direction: column; }
 
 .kamera { display: none; position: absolute; inset: 0; overflow: hidden; background: #000; border-radius: 12px; }
 .seite-erfassen[data-modus="scan"][data-schritt="nummer"] .kamera,
@@ -280,7 +279,26 @@ main {
 .kamera-fehler-knoepfe .knopf { flex: 1 1 240px; white-space: normal; text-align: center; }
 
 .hand { display: none; }
-.seite-erfassen[data-modus="hand"][data-schritt="nummer"] .hand { display: block; }
+.seite-erfassen[data-modus="hand"][data-schritt="nummer"] .hand { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; }
+
+/* Vorschläge beim Tippen */
+.vorschlaege {
+  display: flex; flex-direction: column; gap: 6px;
+  flex: 0 1 auto; min-height: 0; margin-top: 8px; overflow-y: auto;
+  -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
+}
+.vorschlag {
+  display: flex; flex-direction: column; align-items: stretch; gap: 1px;
+  flex: 0 0 auto; min-height: 56px; padding: 6px 10px;
+  font: inherit; text-align: left; color: var(--text);
+  background: var(--flaeche); border: 2px solid var(--rand-hell); border-radius: 10px;
+  cursor: pointer; touch-action: manipulation;
+}
+.vorschlag:active { background: var(--akzent-hell); border-color: var(--akzent); }
+.vs-kopf { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }
+.vs-nummer { font-size: 20px; font-weight: 800; overflow-wrap: anywhere; }
+.vs-lieferant { flex: 0 1 auto; min-width: 0; font-size: 15px; color: var(--leise); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vs-text { font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Nummer groß – antippen = ändern */
 .nummer-box { display: none; align-items: stretch; gap: 6px; }
@@ -290,7 +308,8 @@ main {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  justify-content: center;
+  justify-content: flex-start;
+  overflow: hidden;
   gap: 2px;
   min-width: 0;
   min-height: 56px;
@@ -304,19 +323,33 @@ main {
   cursor: pointer;
   touch-action: manipulation;
 }
-.nummer-kopf { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.nummer-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 18px; color: var(--leise); }
+.nummer-kopf { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; flex: 0 0 auto; }
 .nummer-wert {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
+  min-width: 0;
   overflow: hidden;
-  font-size: 34px;
+  font-size: 30px;
   font-weight: 800;
   line-height: 1.08;
   overflow-wrap: anywhere;
 }
-.nummer-wert.lang { font-size: 28px; }
+.nummer-wert.lang { font-size: 24px; }
+.artikel-text {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+  flex: 0 0 auto; font-size: 20px; font-weight: 700; line-height: 1.15; overflow-wrap: anywhere;
+}
+.artikel-text:empty, .artikel-meta:empty, .artikel-hinweis:empty { display: none; }
+.artikel-meta { flex: 0 0 auto; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .9; }
+.artikel-warnung {
+  align-self: flex-start; flex: 0 0 auto; padding: 2px 10px; margin-top: 2px;
+  font-size: 18px; font-weight: 800; color: #fff; background: var(--rot); border-radius: 8px;
+}
+.artikel-hinweis {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+  flex: 0 0 auto; font-size: 14px; line-height: 1.2; color: var(--hinweis-text);
+}
 .nummer-aendern {
   flex: 0 0 auto;
   padding: 2px 12px;
@@ -326,15 +359,18 @@ main {
   background: var(--dunkel);
   border-radius: 9px;
 }
+.seite-erfassen[data-schritt="stueck"] .nummer-box { height: 100%; }
 .seite-erfassen[data-modus="scan"] .nummer-box {
   position: absolute;
   left: 0; right: 0; bottom: 0;
+  height: auto;
+  max-height: 100%;
   padding: 4px;
   background: rgba(0, 0, 0, .8);
   border-radius: 0 0 12px 12px;
 }
 .seite-erfassen[data-modus="scan"] .nummer-anzeige { color: #fff; background: transparent; border-color: #fff; }
-.seite-erfassen[data-modus="scan"] .nummer-label { color: #fff; }
+.seite-erfassen[data-modus="scan"] .artikel-hinweis { color: #ffe08a; }
 .seite-erfassen[data-modus="scan"] .nummer-aendern { color: var(--dunkel); background: #fff; }
 
 /* Foto-Ansicht */
@@ -379,31 +415,45 @@ main {
 .seite-erfassen[data-schritt="stueck"] .eingabe-block,
 .seite-erfassen[data-schritt="foto"] .eingabe-block { display: flex; }
 
-.stueck-zeile {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 56px;
-  padding: 0 14px;
-  background: var(--flaeche);
-  border: 3px solid var(--akzent);
-  border-radius: 12px;
-  cursor: text;
+/* Zähleinheit: groß und unverwechselbar */
+.zaehl-banner {
+  display: flex; align-items: center; gap: 8px;
+  width: 100%; min-height: 52px; padding: 4px 8px 4px 12px;
+  font: inherit; text-align: left; color: #fff;
+  background: var(--dunkel); border: 3px solid var(--dunkel); border-radius: 12px;
+  cursor: default; touch-action: manipulation;
 }
-.stueck-zeile.fehler { border-color: var(--rot); background: var(--rot-hell); }
-.stueck-label { flex: 0 0 auto; font-size: 20px; font-weight: 700; }
-.stueck-feld {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  font-size: 36px;
-  font-weight: 800;
-  line-height: 1;
-  text-align: right;
-  white-space: nowrap;
-  color: var(--text);
+.zaehl-banner.waehlbar { cursor: pointer; }
+.zaehl-banner.verpackung { color: var(--dunkel); background: var(--gelb); border-color: var(--dunkel); }
+.zaehl-banner.fehlt { color: var(--rot); background: var(--rot-hell); border-color: var(--rot); }
+.zb-links { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; line-height: 1.05; }
+.zb-label { font-size: 15px; font-weight: 700; opacity: .9; }
+.zb-zeile { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zb-einheit { font-size: 28px; font-weight: 900; letter-spacing: .02em; }
+.zb-inhalt { font-size: 20px; font-weight: 800; }
+.zb-ergebnis { flex: 0 0 auto; font-size: 24px; font-weight: 900; white-space: nowrap; }
+.zb-ergebnis:empty { display: none; }
+.zb-aendern { flex: 0 0 auto; padding: 4px 10px; font-size: 17px; font-weight: 700; color: var(--dunkel); background: #fff; border-radius: 9px; }
+
+.mengen { display: flex; gap: var(--abstand); }
+.mengen-feld {
+  flex: 1 1 0; min-width: 0;
+  display: flex; flex-direction: column; justify-content: center;
+  height: 56px; padding: 0 10px;
+  font: inherit; text-align: left; color: var(--text);
+  background: var(--flaeche); border: 2px solid var(--rand); border-radius: 12px;
+  cursor: pointer; touch-action: manipulation;
 }
-.stueck-feld:empty::before { content: "0"; color: var(--rand-hell); }
+.mengen-feld.aktiv { border: 3px solid var(--akzent); box-shadow: 0 0 0 2px var(--akzent-hell); }
+.mengen.fehler .mengen-feld { border-color: var(--rot); background: var(--rot-hell); }
+.mf-label { font-size: 14px; font-weight: 700; line-height: 1; color: var(--leise); }
+.mf-zeile { display: flex; align-items: baseline; justify-content: flex-end; gap: 6px; min-width: 0; line-height: 1.05; }
+.mf-wert { min-width: 0; overflow: hidden; font-size: 32px; font-weight: 800; white-space: nowrap; }
+.mf-wert:empty::before { content: "0"; color: var(--rand-hell); }
+.mf-einheit { flex: 0 0 auto; font-size: 18px; font-weight: 700; }
+#feld-lose { display: none; }
+.eingabe-block.mit-lose #feld-lose { display: flex; }
+.taste-komma { font-size: 36px; }
 
 .tasten { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--abstand); }
 .tasten-unten { grid-column: 1 / -1; display: flex; gap: var(--abstand); }
@@ -430,7 +480,7 @@ main {
 .tasten-unten .taste { flex: 1 1 0; }
 .taste-loeschen { background: var(--hintergrund); }
 .taste-loeschen svg { width: 34px; height: 34px; }
-.tasten-unten .taste-speichern { flex: 2 1 0; font-size: 24px; color: #fff; background: var(--akzent); border-color: var(--akzent); }
+.tasten-unten .taste-speichern { flex: 2 1 0; min-width: 0; font-size: 24px; color: #fff; background: var(--akzent); border-color: var(--akzent); }
 .taste-speichern:active { filter: brightness(.88); background: var(--akzent); }
 
 /* Niedrige Bildschirme im Hochformat: Foto-Ansicht kompakt in einer Zeile */
@@ -443,22 +493,27 @@ main {
   .foto-panel .eingabe { flex: 1 1 auto; height: 64px; }
 }
 
-/* ---------- Hersteller ---------- */
-.hersteller-liste { display: flex; flex-direction: column; gap: 10px; }
-.hersteller-zeile { display: flex; gap: 10px; }
-.hersteller-knopf {
+/* ---------- Lieferant ---------- */
+.lieferant-liste { display: flex; flex-direction: column; gap: 10px; }
+.lieferant-zeile { display: flex; gap: 10px; }
+.lieferant-knopf {
   flex: 1 1 auto;
   min-width: 0;
-  min-height: 64px;
+  min-height: 60px;
   justify-content: flex-start;
-  font-size: 24px;
+  font-size: 22px;
   white-space: normal;
   overflow-wrap: break-word;
   text-align: left;
 }
-.hersteller-knopf.aktiv { background: var(--akzent); border-color: var(--akzent); color: #fff; }
-.hersteller-knopf .haken { margin-left: auto; padding-left: 10px; font-size: 28px; white-space: nowrap; }
-.hersteller-weg { flex: 0 0 56px; min-height: 64px; padding: 0; font-size: 24px; color: var(--rot); border-color: var(--rand-hell); }
+.lieferant-knopf .lk-name { min-width: 0; }
+.lieferant-knopf .lk-zusatz { flex: 0 0 auto; margin-left: auto; font-size: 16px; font-weight: 400; color: var(--leise); }
+.lieferant-knopf.aktiv { background: var(--akzent); border-color: var(--akzent); color: #fff; }
+.lieferant-knopf.aktiv .lk-zusatz { color: #fff; }
+.lieferant-knopf .haken { margin-left: auto; padding-left: 10px; font-size: 28px; white-space: nowrap; }
+.lieferant-knopf .lk-zusatz + .haken { margin-left: 0; }
+.lieferant-weg { flex: 0 0 56px; min-height: 60px; padding: 0; font-size: 24px; color: var(--rot); border-color: var(--rand-hell); }
+.zeile-neu { margin-top: 10px; }
 
 /* ---------- Liste ---------- */
 .karten { display: flex; flex-direction: column; gap: 10px; margin-top: 16px; }
@@ -477,7 +532,10 @@ main {
 .karte-nummer.ohne { font-weight: 700; color: var(--leise); }
 .karte-meta { color: var(--leise); overflow-wrap: anywhere; }
 .karte-bemerkung { overflow-wrap: anywhere; margin-top: 2px; }
-.karte-rechts { flex: 0 0 auto; }
+.karte-kurztext { font-weight: 700; overflow-wrap: anywhere; }
+.karte-marke { display: inline-block; margin-top: 4px; padding: 1px 8px; font-size: 16px; font-weight: 800; color: #fff; background: var(--rot); border-radius: 6px; }
+.karte-rechts { flex: 0 0 auto; max-width: 42%; text-align: right; }
+.karte-zaehl { font-size: 15px; color: var(--leise); overflow-wrap: anywhere; }
 .karte-stueck { font-size: 26px; font-weight: 800; white-space: nowrap; }
 .karte-stueck small { font-size: 18px; font-weight: 400; color: var(--leise); }
 .karte-knoepfe { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
@@ -492,6 +550,9 @@ main {
 .einstellung-text { min-width: 0; }
 .einstellung-label { color: var(--leise); }
 .geraet-anzeige { font-size: 22px; font-weight: 700; overflow-wrap: anywhere; }
+.einstellung-liste { flex-wrap: wrap; }
+.artikelliste-stand { font-weight: 700; overflow-wrap: anywhere; }
+.warnung-text { color: var(--rot); }
 .version { margin-top: 20px; font-size: 16px; }
 .version.offline-status { margin-top: -8px; }
 
@@ -563,6 +624,25 @@ main {
 .dialog-knoepfe .knopf { width: 100%; white-space: normal; text-align: center; }
 .dialog .knopf-breit { margin-top: 10px; }
 .dialog-bild { display: block; max-width: 100%; max-height: 60vh; margin: 0 auto; border-radius: 8px; }
+.dialog-artikel { font-weight: 800; }
+.dialog-frage { font-weight: 700; }
+.einheiten-raster { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; }
+.einheiten-raster .knopf { min-height: 56px; font-size: 22px; }
+.wahl-liste { display: flex; flex-direction: column; gap: 8px; }
+.wahl-knopf {
+  display: flex; flex-direction: column; align-items: stretch; gap: 2px;
+  width: 100%; min-height: 64px; padding: 8px 12px;
+  font: inherit; text-align: left; color: var(--text);
+  background: var(--flaeche); border: 2px solid var(--rand); border-radius: 12px;
+  cursor: pointer; touch-action: manipulation;
+}
+.wahl-knopf:active { background: var(--akzent-hell); }
+.wahl-knopf.bevorzugt { border: 3px solid var(--akzent); }
+.wahl-kopf { display: flex; justify-content: space-between; gap: 8px; }
+.wahl-lieferant { font-size: 20px; font-weight: 800; overflow-wrap: anywhere; }
+.wahl-nummer { flex: 0 0 auto; color: var(--leise); }
+.wahl-text { overflow-wrap: anywhere; }
+.wahl-einheit { font-size: 15px; color: var(--leise); }
 .warnung { padding: 10px 12px; font-weight: 700; color: var(--rot); background: var(--rot-hell); border: 2px solid var(--rot); border-radius: 10px; }
 
 /* ---------- Meldung oben (Bestätigung / Hinweis / Fehler) ---------- */
@@ -653,4 +733,9 @@ main {
   .reiter-knopf { flex: 1 1 0; height: auto; min-height: 56px; border-top: 0; border-left: 4px solid transparent; }
   .reiter-knopf.aktiv { border-left-color: var(--akzent); }
   .seite { padding-left: 12px; }
+}
+/* Schmale Handys: „Speichern“ passt auch neben der Komma-Taste */
+@media (max-width: 379px) {
+  .tasten-unten .taste-speichern { font-size: 20px; }
+  .zb-einheit { font-size: 26px; }
 }

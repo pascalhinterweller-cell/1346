@@ -295,11 +295,28 @@ public class MainActivity extends ComponentActivity {
                     berechtigungLaeuft = true;
                     kameraBerechtigung.launch(Manifest.permission.CAMERA);
                 }
+            } else if (nurBilder(params.getAcceptTypes())) {
+                dateiAuswahlStarten("image/*");
             } else {
-                galerieStarten();
+                // z. B. Artikelliste (.json): Dokumentauswahl ohne Filter – Android kennt für .json oft keinen
+                // passenden Typ (application/octet-stream), die App prüft den Inhalt selbst.
+                dateiAuswahlStarten("*/*");
             }
             return true;
         }
+    }
+
+    /** Nimmt das <input accept="…"> nur Bilder an? (Foto-Auswahl statt Dokumentauswahl) */
+    private static boolean nurBilder(String[] typen) {
+        boolean irgendwas = false;
+        if (typen != null) {
+            for (String t : typen) {
+                if (t == null || t.trim().isEmpty()) continue;
+                irgendwas = true;
+                if (!t.trim().toLowerCase(Locale.ROOT).startsWith("image/")) return false;
+            }
+        }
+        return irgendwas;
     }
 
     private boolean hatKamera() {
@@ -320,12 +337,14 @@ public class MainActivity extends ComponentActivity {
             if (erlaubt) kameraAppStarten();
             else {
                 Toast.makeText(this, "Kamera nicht erlaubt – bitte ein Bild auswählen.", Toast.LENGTH_LONG).show();
-                galerieStarten();
+                dateiAuswahlStarten("image/*");
             }
         }
     }
 
-    /* ---------- Foto: Kamera-App mit Zieldatei im Cache, Ergebnis an das <input type="file"> ---------- */
+    /* ---------- Foto: Kamera-App mit Zieldatei im Cache, Ergebnis an das <input type="file"> ----------
+       Ohne capture (Artikelliste laden) öffnet dateiAuswahlStarten die Dokumentauswahl; das Ergebnis läuft ebenfalls
+       über fotoErgebnis (fotoDatei == null -> content://-Adresse aus der Auswahl). */
     private void kameraAppStarten() {
         try {
             File ordner = new File(getCacheDir(), "fotos");
@@ -340,15 +359,15 @@ public class MainActivity extends ComponentActivity {
         } catch (IOException | ActivityNotFoundException | IllegalArgumentException e) {
             fotoDatei = null;
             fotoUri = null;
-            galerieStarten();
+            dateiAuswahlStarten("image/*");
         }
     }
 
-    private void galerieStarten() {
+    private void dateiAuswahlStarten(String typ) {
         try {
             Intent i = new Intent(Intent.ACTION_GET_CONTENT);
             i.addCategory(Intent.CATEGORY_OPENABLE);
-            i.setType("image/*");
+            i.setType(typ);
             fotoDatei = null;
             fotoUri = null;
             fotoStarter.launch(i);

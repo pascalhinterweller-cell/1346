@@ -1,13 +1,14 @@
 # Inventur-App
 
-Einfache Inventur-Erfassung für Handy und Tablet (Android und iPhone/iPad): Hersteller wählen,
-Artikelnummer scannen oder eintippen, Stückzahl eintragen, speichern. Für Teile ohne Nummer
-reicht ein Foto. Am Ende wird pro Gerät eine ZIP-Datei exportiert.
+Einfache Inventur-Erfassung für Handy und Tablet (Android und iPhone/iPad): Artikelnummer scannen
+oder eintippen – die App zeigt aus der **Artikelliste** (SmartHandwerk) Kurztext, Lieferant und die
+**Zähleinheit** (z. B. „Zählen in: STAB (je 6 m)“) –, Menge eintragen, speichern. Für Teile ohne
+Nummer reicht ein Foto. Am Ende wird pro Gerät eine ZIP-Datei exportiert.
 
 Alle Daten liegen nur im Browser des jeweiligen Geräts. Nach dem ersten Öffnen mit Internet
 läuft die App auch im Lager ohne Netz.
 
-Für Android gibt es zusätzlich eine **echte App zum Installieren** (`Inventur-7.apk`), siehe
+Für Android gibt es zusätzlich eine **echte App zum Installieren** (`Inventur-8.apk`), siehe
 [Android-App](#android-app). Sie braucht nie Internet und keinen Webspace.
 
 ## Auf den Webspace gehören genau zwei Dateien
@@ -38,7 +39,7 @@ Balken „Neue Version verfügbar – tippen zum Laden“ (der angefangene Eintr
 
 Im Reiter **Liste** ganz unten **Einstellungen** aufklappen. Dort steht z. B.
 
-- „Version v7 · Daten liegen nur auf diesem Gerät“
+- „Version v8 · Daten liegen nur auf diesem Gerät“
 - „Offline bereit“ – alles in Ordnung, die App läuft auch ohne Netz.
 - „Offline-Funktion aus: sw.js fehlt auf dem Webspace“ – `sw.js` hochladen (in denselben
   Ordner wie `index.html`), dann die App einmal mit Internet neu öffnen.
@@ -58,23 +59,75 @@ wegwischen) und mit Internet neu öffnen.
 ## Benutzung
 
 1. Beim ersten Start den **Namen bzw. Gerätenamen** eintragen (jedes Gerät einen anderen!).
-2. Oben im Reiter **Erfassen** steht groß der aktive **Hersteller** – antippen zum Ändern.
+2. Einmal die **Artikelliste laden** (siehe [Artikelliste aktualisieren](#artikelliste-aktualisieren)).
 3. Oben zwischen **Scannen** und **Eintippen** umschalten. Die Wahl bleibt gespeichert.
-   - **Scannen:** Code ins Bild halten → Nummer erscheint groß (antippen = korrigieren,
-     ✕ = verwerfen) → Stückzahl auf dem Ziffernblock → **Speichern** → sofort scanbereit.
-   - **Eintippen:** Artikelnummer → „Weiter“ → Stückzahl → „Speichern“.
-4. Keine Nummer am Teil? **„Ohne Nummer – mit Foto“**: Foto machen, Beschreibung (freiwillig),
-   Stückzahl, **Speichern**.
-5. Nach dem Speichern zeigt ein grüner Balken z. B. „✓ 4711 · 12 Stück“ mit **Rückgängig**.
-6. Reiter **Liste**: alle Einträge ansehen, bearbeiten, löschen, **exportieren**.
+   - **Scannen:** Code ins Bild halten → Artikel erscheint groß (Nummer, Kurztext, Lieferant;
+     antippen = Nummer korrigieren, ✕ = verwerfen).
+   - **Eintippen:** ab 3 Zeichen erscheinen bis zu 6 Vorschläge (Nummer, Kurztext, Lieferant) –
+     antippen übernimmt. Oder die ganze Nummer tippen → „Weiter“. Gefunden wird über die
+     Artikelnummer, die Bestellnummer oder die EAN.
+4. Darunter steht groß, **worin gezählt wird**, z. B. „Zählen in: STAB (je 6 m)“ (gelb = Verpackung,
+   nicht Stück!). Menge auf dem Ziffernblock eintippen, die App rechnet live um („= 24 m“).
+   Angebrochene Packungen/Reststäbe ins Feld **„+ lose“** (in der SmartHandwerk-Einheit).
+   Komma gibt es nur bei Metern. → **Speichern** → sofort bereit für den nächsten Artikel.
+5. Sonderfälle:
+   - **Nummer mehrfach** (bei verschiedenen Lieferanten): Auswahl mit Lieferant und Kurztext.
+   - **Ähnliche Nummer** (z. B. mit Bindestrich getippt): „Meinten Sie …?“ – bestätigen oder
+     als unbekannt erfassen.
+   - **Nicht in Artikelliste:** deutliche Warnung, dann die Einheit wählen (Stück, Pack, VE, m,
+     Stab, Rolle, Set). Der Eintrag wird markiert.
+6. Keine Nummer am Teil? **„Ohne Nummer – mit Foto“**: Foto machen, Beschreibung (freiwillig),
+   Einheit (Standard Stück, antippen zum Ändern), Menge, **Speichern**.
+7. Nach dem Speichern zeigt ein grüner Balken z. B. „✓ 4711 · 4 Stab = 24 m“ mit **Rückgängig**.
+8. Reiter **Lieferant** (freiwillig): Bei Nummern aus der Liste kommt der Lieferant automatisch.
+   Ein gewählter Lieferant steht bei doppelten Nummern und Vorschlägen oben und wird bei
+   unbekannten Nummern eingetragen. Die bisherigen eigenen Einträge (Schüco, Dormakaba …) bleiben.
+9. Reiter **Liste**: alle Einträge ansehen, bearbeiten (auch Gezählt und Lose), löschen, **exportieren**.
 
-Gleiche Artikelnummer mehrfach erfasst = mehrere Zeilen (wird nicht automatisch addiert).
+Gleiche Artikelnummer mehrfach erfasst = mehrere Zeilen (wird nicht automatisch addiert). Die App
+zeigt vorher „bereits 2× erfasst“.
+
+## Artikelliste aktualisieren
+
+Die Artikelliste kommt als Datei in die App – für eine neue Liste braucht es **keine neue App-Version**.
+
+1. **In SmartHandwerk exportieren:** die Artikelliste als Excel-Datei (`.xlsx`, Blatt „Artikelliste“
+   mit den Spalten Lieferant, Nummer, Kurztext, Mengeneinheit, EAN-Nr, Bestellnummer,
+   Hauptwarengruppe, Menge je Verp.-Einh., Verpackungseinheit).
+2. **Importdatei erzeugen:** am PC `python3 tools/artikelliste.py Artikelliste_2026-12-18.xlsx`
+   ausführen – oder die Excel-Datei Claude geben und darum bitten. Es entstehen drei Dateien:
+   - `artikelliste_<Datum>.json` – **die Datei für die Geräte** (ohne Preise),
+   - `pruefbericht_<Datum>.md` – was auffällig ist (unklare Einheiten, doppelte Nummern …),
+   - `entfernte_artikel_<Datum>.csv` – Dienstleistungen/Platzhalter, die nicht gezählt werden.
+3. **Aufs Gerät bringen:** die `.json`-Datei per Mail, Google Drive oder USB-Kabel (Ordner
+   „Download“) aufs Gerät legen.
+4. **Laden:** Reiter **Liste** → ganz unten **Einstellungen** → **Artikelliste laden** → Datei wählen
+   → „Ja, laden“ bzw. „Ja, ersetzen“. Dort steht danach z. B. „Stand 18.12.2026 · 3.100 Artikel“.
+
+Die neue Liste ersetzt die alte komplett. Bereits erfasste Einträge bleiben unverändert. Jedes Gerät
+muss die Datei einmal laden.
+
+So rechnet die App (aus „Mengeneinheit“, „Verpackungseinheit“, „Menge je Verp.-Einh.“):
+
+- Weicht die Verpackung ab und ist der Inhalt größer als 1 (z. B. m / Stab / 6), wird in der
+  Verpackung gezählt: 4 Stab à 6 m = 24 m; 3 Pack à 100 = 300 Stück.
+- Sonst wird direkt in der SmartHandwerk-Einheit gezählt.
+- Unplausibles (Inhalt 0, Inhalt 1 bei abweichender Verpackung, Pack mit Inhalt 100 usw.) wird
+  nicht geraten: dann wird in der SmartHandwerk-Einheit gezählt, und der Artikel bekommt einen
+  Hinweis (steht im Prüfbericht, in der App und im Export). Fehlt die Einheit, wählt der Zähler sie.
+- PAK/Pack → Pack, lfdm → m, Stk. → Stück. Entfernt werden Einheiten Std./km sowie erkennbare
+  Leistungen (Wartung, Prüfung, Fahrt, Pauschale, Arbeitszeit, Demontage/Entsorgung) und Platzhalter.
 
 ## Export
 
-**Liste → Exportieren** erzeugt `inventur_<Gerät>_<Datum>.zip` mit einer CSV-Datei
-(Spalten `Datum;Uhrzeit;Gerät/Mitarbeiter;Hersteller;Artikelnummer;Stückzahl;Bemerkung;Foto-Dateiname`)
-und dem Ordner `fotos/`. Die CSV öffnet sich per Doppelklick in Excel. Die Artikelnummer steht
+**Liste → Exportieren** erzeugt `inventur_<Gerät>_<Datum>.zip` mit einer CSV-Datei und dem Ordner
+`fotos/`. Spalten:
+
+`Datum;Uhrzeit;Gerät/Mitarbeiter;Lieferant;Artikelnummer;Kurztext;Gezählt;Zähleinheit;Inhalt je Zähleinheit;Lose;Menge;Einheit (SmartHandwerk);In Artikelliste (ja/nein);Hinweis;Bemerkung;Foto-Dateiname`
+
+**Menge** ist die umgerechnete Menge in der SmartHandwerk-Einheit (z. B. 4 Stab à 6 m + 1,5 m lose
+= 25,5 m). Zahlen mit deutschem Komma. Einträge aus v7 und älter: Menge = Stückzahl, Spalte
+„In Artikelliste“ leer. Die CSV öffnet sich per Doppelklick in Excel. Die Artikelnummer steht
 dort als `="00123"`, damit führende Nullen und lange Nummern erhalten bleiben.
 
 Zusammenführen: alle ZIPs entpacken, die CSV-Dateien in Excel untereinander kopieren (Kopfzeile
@@ -88,7 +141,7 @@ Geeignet ab Android 8.
 
 ### Installieren (einmal pro Gerät)
 
-1. Die Datei `Inventur-7.apk` aufs Gerät bringen: per Link öffnen, als Mail-Anhang, über
+1. Die Datei `Inventur-8.apk` aufs Gerät bringen: per Link öffnen, als Mail-Anhang, über
    Google Drive oder per USB-Kabel in den Ordner „Download“ kopieren.
 2. Die Datei antippen (z. B. in der App **Dateien** / **Eigene Dateien** unter „Downloads“).
 3. Beim ersten Mal fragt Android: **„Aus Sicherheitsgründen ist die Installation unbekannter
@@ -150,13 +203,20 @@ Browser-Version und App haben **getrennte Daten**. Also pro Gerät nur eines von
 - `python3 build.py` (nur Standardbibliothek) erzeugt daraus im Hauptordner `index.html`
   (alles eingebettet: CSS, JS, ZXing-WebAssembly als Base64, Icons als Data-URI) und `sw.js`.
   Beide Ergebnisdateien werden mit eingecheckt.
-- Die Versionsnummer steht nur in `src/index.html`: `<meta name="inventur-version" content="v6">`.
+- Die Versionsnummer steht nur in `src/index.html`: `<meta name="inventur-version" content="v8">`.
   Bei jeder Änderung hochzählen, dann `build.py` laufen lassen.
 - `src/sw.js` nicht mehr ändern: Netz zuerst (max. ca. 3 s), sonst die zuletzt geladene Seite
   aus dem Cache `inventur-seite`; alte Caches `inventur-v*` werden gelöscht.
-- Speicher: IndexedDB `inventur` (Schema unverändert seit v1). Kein Web-Manifest (eine
+- Speicher: IndexedDB `inventur`, Version 2 (seit v8): Stores `eintraege`, `fotos`, `einstellungen`
+  und `artikel` (Artikelliste, ein Datensatz `liste`). Beim Upgrade von Version 1 werden die
+  Einträge in derselben Transaktion umgestellt (Lieferant = Hersteller, Menge = Stückzahl).
+  Zurück auf v7 geht danach nicht mehr (v7 kann Version 2 nicht öffnen). Kein Web-Manifest (eine
   eingebettete Manifest-Datei lässt sich auf Android/iOS nicht zuverlässig nutzen).
 - Lokal testen: `python3 build.py && python3 -m http.server`, dann `http://localhost:8000`.
+- `tools/artikelliste.py` (Standardbibliothek, openpyxl falls vorhanden): xlsx → Importdatei
+  (`format: "inventur-artikelliste"`, `felder` + `artikel` als Zeilen). Erzeugte Dateien sind
+  Firmendaten und stehen in `.gitignore`. Die App prüft und bereinigt die Datei beim Laden
+  (Fremddaten: Anzeige nur per `textContent`).
 
 ### Android-App bauen
 
@@ -167,8 +227,10 @@ Browser-Version und App haben **getrennte Daten**. Also pro Gerät nur eines von
 - Plattform-Weichen in `src/app.js` laufen alle über `window.InventurAndroid` (Abschnitt
   „Plattform“): Export in Downloads/Teilen, Vibrieren, Bildschirm an, Zurück-Taste,
   kein Service Worker. Im Browser fehlt das Objekt, dort ändert sich nichts.
-- Version: `versionName`/`versionCode` kommen aus `<meta name="inventur-version" content="v7">`
-  (v7 → „7“ bzw. 7). Für jede neue APK die Version erhöhen, sonst lehnt Android das Update ab.
+- Dateiauswahl: `<input type="file">` mit `capture` öffnet die Kamera-App, nur Bilder → Bildauswahl,
+  sonst (Artikelliste `.json`) die Dokumentauswahl ohne Typfilter (`MainActivity.onShowFileChooser`).
+- Version: `versionName`/`versionCode` kommen aus `<meta name="inventur-version" content="v8">`
+  (v8 → „8“ bzw. 8). Für jede neue APK die Version erhöhen, sonst lehnt Android das Update ab.
 - Voraussetzungen: JDK 17+, Python 3, Android-SDK mit Platform 36 (`ANDROID_HOME`).
   Gradle wird von `android/gradlew` selbst geladen.
 - Bauen: `./build_apk.sh /pfad/zum/schluessel-ordner` (Ordner mit `inventur.jks` und

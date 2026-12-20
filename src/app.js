@@ -8,12 +8,21 @@
     return (m && m.getAttribute('content')) || '?';
   })();
   var DB_NAME = 'inventur';
-  var DB_VERSION = 1;
+  // 1 = bis v7 (eintraege, fotos, einstellungen); 2 = ab v8: Store „artikel“ (Artikelliste), Einträge mit Einheiten
+  var DB_VERSION = 2;
   var STANDARD_HERSTELLER = ['Schüco', 'Dormakaba', 'GEZE', 'Record', 'Sonstige'];
   var FOTO_MAX_KANTE = 1600;
   var FOTO_QUALITAET = 0.8;
   var VORSCHAU_KANTE = 160;
-  var STUECK_STELLEN = 6;
+  var GANZ_STELLEN = 6;    // Stellen vor dem Komma
+  var KOMMA_STELLEN = 3;   // Stellen nach dem Komma (nur Maßeinheiten)
+  var EINHEITEN_WAHL = ['Stück', 'Pack', 'VE', 'm', 'Stab', 'Rolle', 'Set'];
+  var DEZIMAL_EINHEITEN = ['m', 'm²', 'lfdm', 'km'];
+  var LISTE_FORMAT = 'inventur-artikelliste';
+  var LISTE_MAX_BYTES = 30 * 1024 * 1024;
+  var LISTE_MAX_ARTIKEL = 100000;
+  var VORSCHLAG_MIN = 3;
+  var VORSCHLAG_MAX = 6;
 
   var $ = function (id) { return document.getElementById(id); };
 
@@ -53,8 +62,8 @@
   var db = null;
   var zustand = {
     geraet: '',
-    hersteller: [],
-    aktiv: '',
+    hersteller: [],     // eigene Lieferanten (früher „Hersteller“), zusätzlich zu denen aus der Artikelliste
+    aktiv: '',          // bevorzugter Lieferant ('' = automatisch)
     letzterExport: 0,
     eintraege: [],      // ohne Foto-Daten, nur Vorschaubild
     entwurfFoto: null,  // { buf, type, thumb }
@@ -65,7 +74,11 @@
     modus: 'scan',      // 'scan' = Kamera, 'hand' = eintippen
     schritt: 'nummer',  // 'nummer' -> 'stueck' -> speichern; 'foto' = ohne Nummer mit Foto
     nummer: '',
-    stueck: '',
+    artikel: null,      // gewählter Artikel (Kopie aus der Liste oder unbekannt/Foto)
+    gezaehlt: '',       // Eingabe als Text, z. B. "4" oder "2,5"
+    lose: '',
+    feld: 'gezaehlt',   // welches Feld der Ziffernblock füllt
+    sucht: false,       // Nachschlagen/Auswahl läuft (Dialog offen)
     scanWert: ''        // roh gelesener Code (für die Scan-Sperre, auch wenn die Nummer korrigiert wurde)
   };
 
@@ -96,7 +109,8 @@
   function datumIso(ts) { var d = new Date(ts); return d.getFullYear() + '-' + zwei(d.getMonth() + 1) + '-' + zwei(d.getDate()); }
   function warte(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
   function bereinigen(s) { return String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim(); }
-  function nurZiffern(s) { return String(s == null ? '' : s).replace(/\D+/g, '').replace(/^0+/, '').slice(0, STUECK_STELLEN); }
+  function kurz(s, max) { return bereinigen(s).replace(/\s+/g, ' ').slice(0, max); }
+  function tausender(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, '.'); }
   function vibrieren(ms) {
     if (ANDROID) { try { ANDROID.vibrieren(ms); } catch (e) { /* egal */ } return; }
     try {
@@ -106,11 +120,25 @@
     } catch (e) { /* egal */ }
   }
 
-  function stueckLesen(text) {
-    var t = String(text).trim();
-    if (!/^\d{1,6}$/.test(t)) return 0;
-    return parseInt(t, 10);
+  /* ---------- Zahlen und Einheiten ---------- */
+  function dezimalErlaubt(einheit) { return DEZIMAL_EINHEITEN.indexOf(einheit) >= 0; }
+  function runden(x) { return Math.round(x * 1000) / 1000; }
+  /* Zahl mit deutschem Komma, ohne Tausenderpunkte (auch für die CSV) */
+  function zahlDe(x) {
+    if (x == null || !isFinite(x)) return '';
+    var s = String(runden(x));
+    if (/e/i.test(s)) s = runden(x).toFixed(3).replace(/\.?0+$/, '');
+    return s.replace('.', ',');
   }
+  /* Eingabetext („2,5“, „2.5“, „4“) -> Zahl; NaN wenn ungültig. Leer = 0. */
+  function zahlLesen(text, dezimal) {
+    var t = String(text == null ? '' : text).trim().replace('.', ',');
+    if (t === '') return 0;
+    var muster = dezimal ? /^\d{1,6}(,\d{0,3})?$/ : /^\d{1,6}$/;
+    if (!muster.test(t)) return NaN;
+    return parseFloat(t.replace(',', '.'));
+  }
+  function grossEinheit(e) { return String(e || '').toUpperCase(); }
 
   /* ---------- Meldungen (Balken oben) ---------- */
   var meldungTimer = null;
@@ -162,13 +190,17 @@
       var kn = $('dialog-knoepfe');
       leeren(kn);
       function schliessen(wert) {
+        if (dialogOffen !== zustandDialog) return;
         hg.classList.add('versteckt');
         leeren(inhalt);
         leeren(kn);
         dialogOffen = null;
         fertig(wert);
+        kameraAbgleichen();
       }
-      dialogOffen = { schliessen: schliessen, schliessbar: opts.schliessbar !== false };
+      var zustandDialog = { schliessen: schliessen, schliessbar: opts.schliessbar !== false };
+      dialogOffen = zustandDialog;
+      scan.erkennen = false; // solange ein Dialog offen ist, nichts erkennen
       (opts.knoepfe || [{ text: 'OK', wert: true, klasse: 'knopf-haupt' }]).forEach(function (k) {
         kn.appendChild(el('button', {
           type: 'button',
@@ -182,9 +214,19 @@
         }));
       });
       hg.classList.remove('versteckt');
+      $('dialog').scrollTop = 0;
+      hg.scrollTop = 0;
       var fokus = inhalt.querySelector('[data-fokus]');
       if (fokus) { try { fokus.focus(); if (fokus.select) fokus.select(); } catch (e) { /* egal */ } }
     });
+  }
+  /* Knopf im Dialog-Inhalt, der den Dialog mit einem Wert schließt */
+  function dialogWahl(wert, attrs) {
+    var kinder = Array.prototype.slice.call(arguments, 2);
+    attrs = attrs || {};
+    attrs.type = 'button';
+    attrs.onclick = function () { if (dialogOffen) dialogOffen.schliessen(wert); };
+    return el.apply(null, ['button', attrs].concat(kinder));
   }
   function frage(titel, text, jaText, jaKlasse, neinText) {
     return dialog({
@@ -207,15 +249,44 @@
   }
 
   /* ---------- Datenbank ---------- */
+  /* Einträge bis v7 hatten nur hersteller + stueck. Ab v8: Lieferant, Zähleinheit, Menge usw. */
+  function eintragMigrieren(v) {
+    if (!v || typeof v !== 'object' || v.menge != null) return null;
+    var stueck = typeof v.stueck === 'number' && isFinite(v.stueck) ? v.stueck : parseInt(v.stueck, 10) || 0;
+    v.lieferant = v.hersteller || '';
+    v.kurztext = '';
+    v.gezaehlt = stueck;
+    v.zaehleinheit = 'Stück';
+    v.inhalt = 1;
+    v.lose = null;
+    v.menge = stueck;
+    v.einheit = 'Stück';
+    v.einheitSh = '';
+    v.inListe = null; // unbekannt: damals gab es keine Artikelliste
+    v.hinweis = 'erfasst vor v8 (ohne Artikelliste)';
+    return v;
+  }
   function dbOeffnen() {
     return new Promise(function (ok, fehler) {
       if (!window.indexedDB) { fehler(new Error('IndexedDB fehlt')); return; }
       var req = indexedDB.open(DB_NAME, DB_VERSION);
-      req.onupgradeneeded = function () {
+      req.onupgradeneeded = function (ev) {
         var d = req.result;
         if (!d.objectStoreNames.contains('eintraege')) d.createObjectStore('eintraege', { keyPath: 'id', autoIncrement: true });
         if (!d.objectStoreNames.contains('fotos')) d.createObjectStore('fotos');
         if (!d.objectStoreNames.contains('einstellungen')) d.createObjectStore('einstellungen');
+        if (!d.objectStoreNames.contains('artikel')) d.createObjectStore('artikel');
+        if (ev.oldVersion >= 1 && ev.oldVersion < 2) {
+          // Bestehende Einträge in derselben Upgrade-Transaktion umstellen (alles oder nichts)
+          var cur = req.transaction.objectStore('eintraege').openCursor();
+          cur.onsuccess = function () {
+            var c = cur.result;
+            if (!c) return;
+            var neu = eintragMigrieren(c.value);
+            if (neu) c.update(neu);
+            c.continue();
+          };
+        }
       };
       req.onsuccess = function () {
         req.result.onversionchange = function () { req.result.close(); };
@@ -253,10 +324,230 @@
     return 'Speichern hat nicht geklappt. Bitte noch einmal versuchen.';
   }
 
+  /* ---------- Artikelliste ----------
+     Kommt als Importdatei (tools/artikelliste.py) über Einstellungen -> „Artikelliste laden“.
+     Die Daten sind Fremddaten: alles wird bereinigt und nur per textContent angezeigt. */
+  var liste = null; // { stand, quelle, importiert, dateiname, artikel: [...], nachNummer, nachBestell, nachEan, nachNorm, lieferanten }
+
+  function schluessel(s) { return bereinigen(s).toLowerCase(); }
+  function normSchluessel(s) { return schluessel(s).replace(/[\s.\-]+/g, ''); }
+  function zahlFeld(v) {
+    if (typeof v === 'number') return isFinite(v) ? v : NaN;
+    var t = bereinigen(v);
+    if (!t) return NaN;
+    return Number(t.replace(',', '.'));
+  }
+
+  /* Eine Zeile der Importdatei -> Artikel (oder null) */
+  function artikelAusZeile(zeile, idx) {
+    function f(name, max) { var i = idx[name]; return i == null ? '' : kurz(zeile[i], max); }
+    var nummer = f('nummer', 250);
+    if (!nummer) return null;
+    var a = {
+      nummer: nummer,
+      kurztext: f('kurztext', 300),
+      lieferant: f('lieferant', 80),
+      lieferantNr: f('lieferantNr', 10),
+      einheit: f('einheit', 12),
+      einheitOriginal: f('einheitOriginal', 12),
+      ve: f('ve', 12),
+      bestellnummer: f('bestellnummer', 250),
+      ean: f('ean', 64),
+      warengruppe: f('warengruppe', 80),
+      zaehleinheit: f('zaehleinheit', 12),
+      zaehlinhalt: idx.zaehlinhalt == null ? 1 : zahlFeld(zeile[idx.zaehlinhalt]),
+      hinweis: f('hinweis', 400),
+      inListe: true
+    };
+    return artikelPruefen(a);
+  }
+  /* Zähleinheit/Inhalt plausibel halten (auch für Kopien aus dem Entwurf) */
+  function artikelPruefen(a) {
+    if (!a.einheit) {
+      a.zaehleinheit = '';
+      a.zaehlinhalt = 1;
+    } else if (!a.zaehleinheit) {
+      a.zaehleinheit = a.einheit;
+      a.zaehlinhalt = 1;
+    } else if (a.zaehleinheit === a.einheit) {
+      a.zaehlinhalt = 1;
+    } else if (!(a.zaehlinhalt > 0 && a.zaehlinhalt <= 1e6)) {
+      a.zaehleinheit = a.einheit;
+      a.zaehlinhalt = 1;
+      a.hinweis = (a.hinweis ? a.hinweis + '; ' : '') + 'Umrechnung unlesbar – in ' + a.einheit + ' zählen';
+    } else {
+      a.zaehlinhalt = runden(a.zaehlinhalt);
+    }
+    return a;
+  }
+
+  function indexEintragen(map, key, a) {
+    if (!key) return;
+    var l = map.get(key);
+    if (l) { if (l.indexOf(a) < 0) l.push(a); } else map.set(key, [a]);
+  }
+  /* Baut die Liste samt Suchindex. daten = { stand, quelle, felder, artikel: [[…], …] }. Wirft Error mit Klartext. */
+  function listeAufbauen(daten) {
+    if (!daten || typeof daten !== 'object' || daten.format !== LISTE_FORMAT || !Array.isArray(daten.felder) || !Array.isArray(daten.artikel)) {
+      throw new Error('Das ist keine Artikelliste für diese App. Bitte die Datei „artikelliste_….json“ wählen.');
+    }
+    if (daten.artikel.length > LISTE_MAX_ARTIKEL) throw new Error('Die Datei enthält zu viele Artikel.');
+    var idx = {};
+    daten.felder.forEach(function (name, i) { if (typeof name === 'string') idx[name] = i; });
+    if (idx.nummer == null) throw new Error('In der Datei fehlt die Spalte „nummer“.');
+    var artikel = [], zeilen = [];
+    daten.artikel.forEach(function (z) {
+      if (!Array.isArray(z)) return;
+      var a = artikelAusZeile(z, idx);
+      if (!a) return;
+      artikel.push(a);
+      zeilen.push(z);
+    });
+    if (!artikel.length) throw new Error('Die Datei enthält keine Artikel.');
+    var stand = kurz(daten.stand, 10);
+    return {
+      stand: /^\d{4}-\d{2}-\d{2}$/.test(stand) ? stand : '',
+      quelle: kurz(daten.quelle, 120),
+      felder: daten.felder.slice(0, 50).map(function (x) { return kurz(x, 40); }),
+      zeilen: zeilen,
+      artikel: artikel
+    };
+  }
+  function listeIndizieren(l) {
+    var nachNummer = new Map(), nachBestell = new Map(), nachEan = new Map(), nachNorm = new Map();
+    var lieferanten = new Map();
+    l.artikel.forEach(function (a) {
+      a.kNummer = schluessel(a.nummer);
+      a.nNummer = normSchluessel(a.nummer);
+      a.nBestell = normSchluessel(a.bestellnummer);
+      a.such = (a.kurztext + ' ' + a.lieferant).toLowerCase();
+      indexEintragen(nachNummer, a.kNummer, a);
+      indexEintragen(nachBestell, schluessel(a.bestellnummer), a);
+      indexEintragen(nachEan, schluessel(a.ean), a);
+      indexEintragen(nachNorm, a.nNummer, a);
+      indexEintragen(nachNorm, a.nBestell, a);
+      indexEintragen(nachNorm, normSchluessel(a.ean), a);
+      if (a.lieferant) lieferanten.set(a.lieferant, (lieferanten.get(a.lieferant) || 0) + 1);
+    });
+    l.nachNummer = nachNummer;
+    l.nachBestell = nachBestell;
+    l.nachEan = nachEan;
+    l.nachNorm = nachNorm;
+    l.lieferanten = Array.from(lieferanten.entries()).map(function (x) { return { name: x[0], anzahl: x[1] }; })
+      .sort(function (a, b) { return b.anzahl - a.anzahl || a.name.localeCompare(b.name, 'de'); });
+    return l;
+  }
+  function standText(stand) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(stand || '');
+    return m ? m[3] + '.' + m[2] + '.' + m[1] : 'unbekannt';
+  }
+  /* Bevorzugter Lieferant zuerst, sonst Reihenfolge der Liste */
+  function nachVorzug(treffer) {
+    var v = zustand.aktiv.toLowerCase();
+    if (!v) return treffer.slice();
+    return treffer.slice().sort(function (a, b) {
+      return (a.lieferant.toLowerCase() === v ? 0 : 1) - (b.lieferant.toLowerCase() === v ? 0 : 1);
+    });
+  }
+  /* Nummer nachschlagen: exakt (Nummer, dann Bestellnummer, dann EAN), sonst ähnlich (ohne Leerzeichen/-/.) */
+  function nachschlagen(eingabe) {
+    if (!liste) return { stufe: 'keine', treffer: [] };
+    var k = schluessel(eingabe);
+    var stufen = [['nummer', liste.nachNummer], ['bestell', liste.nachBestell], ['ean', liste.nachEan]];
+    for (var i = 0; i < stufen.length; i++) {
+      var t = stufen[i][1].get(k);
+      if (t && t.length) return { stufe: stufen[i][0], treffer: nachVorzug(t) };
+    }
+    var n = normSchluessel(eingabe);
+    var aehnlich = n ? liste.nachNorm.get(n) : null;
+    if (aehnlich && aehnlich.length) return { stufe: 'aehnlich', treffer: nachVorzug(aehnlich) };
+    return { stufe: 'keine', treffer: [] };
+  }
+  /* Vorschläge beim Tippen: Nummer/Bestellnummer beginnt mit …, enthält …, dann Kurztext/Lieferant */
+  function vorschlaege(eingabe) {
+    if (!liste) return [];
+    var roh = bereinigen(eingabe);
+    if (roh.length < VORSCHLAG_MIN) return [];
+    var n = normSchluessel(roh);
+    var woerter = roh.toLowerCase().split(/\s+/).filter(Boolean);
+    var v = zustand.aktiv.toLowerCase();
+    var stufen = [[], [], [], []];
+    var arr = liste.artikel;
+    for (var i = 0; i < arr.length; i++) {
+      var a = arr[i], s = -1;
+      if (n && a.nNummer.indexOf(n) === 0) s = 0;
+      else if (n && a.nBestell && a.nBestell.indexOf(n) === 0) s = 1;
+      else if (n && (a.nNummer.indexOf(n) > 0 || (a.nBestell && a.nBestell.indexOf(n) > 0))) s = 2;
+      else {
+        var alle = true;
+        for (var w = 0; w < woerter.length; w++) { if (a.such.indexOf(woerter[w]) < 0) { alle = false; break; } }
+        if (alle) s = 3;
+      }
+      if (s >= 0) stufen[s].push(a);
+    }
+    var aus = [];
+    for (var j = 0; j < stufen.length && aus.length < VORSCHLAG_MAX; j++) {
+      var st = stufen[j];
+      if (v) st.sort(function (a, b) { return (a.lieferant.toLowerCase() === v ? 0 : 1) - (b.lieferant.toLowerCase() === v ? 0 : 1); });
+      for (var k = 0; k < st.length && aus.length < VORSCHLAG_MAX; k++) aus.push(st[k]);
+    }
+    return aus;
+  }
+  /* Kopie eines Artikels für die laufende Erfassung (ohne Suchfelder) */
+  function artikelKopie(a, extra) {
+    var k = {
+      nummer: a.nummer, kurztext: a.kurztext, lieferant: a.lieferant, lieferantNr: a.lieferantNr || '',
+      einheit: a.einheit, einheitOriginal: a.einheitOriginal || '', ve: a.ve || '',
+      bestellnummer: a.bestellnummer || '', ean: a.ean || '',
+      zaehleinheit: a.zaehleinheit, zaehlinhalt: a.zaehlinhalt, hinweis: a.hinweis || '',
+      inListe: !!a.inListe, foto: !!a.foto, waehlbar: !!a.waehlbar, einheitGewaehlt: !!a.einheitGewaehlt,
+      eingabe: a.eingabe || '', ueber: a.ueber || ''
+    };
+    if (extra) Object.keys(extra).forEach(function (x) { k[x] = extra[x]; });
+    return k;
+  }
+  /* Artikel, der nicht in der Liste steht (unbekannte Nummer oder Foto) */
+  function freierArtikel(nummer, einheit, foto) {
+    return {
+      nummer: nummer, kurztext: '', lieferant: zustand.aktiv, lieferantNr: '',
+      einheit: einheit, einheitOriginal: '', ve: '', bestellnummer: '', ean: '',
+      zaehleinheit: einheit, zaehlinhalt: 1, hinweis: '',
+      inListe: false, foto: !!foto, waehlbar: true, einheitGewaehlt: false, eingabe: nummer, ueber: ''
+    };
+  }
+  /* Entwurf/Datenbank -> geprüfte Artikelkopie */
+  function artikelAusEntwurf(roh) {
+    if (!roh || typeof roh !== 'object') return null;
+    var a = artikelKopie({
+      nummer: kurz(roh.nummer, 250), kurztext: kurz(roh.kurztext, 300), lieferant: kurz(roh.lieferant, 80),
+      lieferantNr: kurz(roh.lieferantNr, 10), einheit: kurz(roh.einheit, 12), einheitOriginal: kurz(roh.einheitOriginal, 12),
+      ve: kurz(roh.ve, 12), bestellnummer: kurz(roh.bestellnummer, 250), ean: kurz(roh.ean, 64),
+      zaehleinheit: kurz(roh.zaehleinheit, 12), zaehlinhalt: zahlFeld(roh.zaehlinhalt), hinweis: kurz(roh.hinweis, 400),
+      inListe: !!roh.inListe, foto: !!roh.foto, waehlbar: !!roh.waehlbar, einheitGewaehlt: !!roh.einheitGewaehlt,
+      eingabe: kurz(roh.eingabe, 250), ueber: kurz(roh.ueber, 12)
+    });
+    return artikelPruefen(a);
+  }
+  function mitLose(a) { return !!(a && a.zaehleinheit && a.zaehleinheit !== a.einheit); }
+  function feldEinheit(feld) {
+    var a = zustand.artikel;
+    if (!a) return '';
+    return feld === 'lose' ? a.einheit : a.zaehleinheit;
+  }
+  /* Ergebnis der Eingabe: { gezaehlt, lose, menge } oder null bei ungültiger Eingabe */
+  function mengeBerechnen() {
+    var a = zustand.artikel;
+    if (!a || !a.zaehleinheit) return null;
+    var g = zahlLesen(zustand.gezaehlt, dezimalErlaubt(a.zaehleinheit));
+    var l = mitLose(a) ? zahlLesen(zustand.lose, dezimalErlaubt(a.einheit)) : 0;
+    if (isNaN(g) || isNaN(l)) return null;
+    return { gezaehlt: g, lose: mitLose(a) ? l : null, menge: runden(g * a.zaehlinhalt + l) };
+  }
+
   /* ---------- Reiter ---------- */
   function zeigeSeite(name) {
     zustand.seite = name;
-    ['erfassen', 'hersteller', 'liste'].forEach(function (s) {
+    ['erfassen', 'lieferant', 'liste'].forEach(function (s) {
       $('seite-' + s).classList.toggle('versteckt', s !== name);
     });
     Array.prototype.forEach.call(document.querySelectorAll('.reiter-knopf'), function (b) {
@@ -280,40 +571,83 @@
     $('geraet-anzeige').textContent = zustand.geraet || '–';
   }
 
-  function zeigeAktivenHersteller() {
-    $('hersteller-aktiv').textContent = zustand.aktiv || '–';
+  function zeigeAktivenLieferanten() {
+    $('lieferant-aktiv').textContent = zustand.aktiv || 'automatisch';
+    $('lieferant-anzeige').classList.toggle('automatisch', !zustand.aktiv);
   }
 
-  function zeigeHersteller() {
-    var liste = $('hersteller-liste');
-    leeren(liste);
-    if (!zustand.hersteller.length) liste.appendChild(el('div', { class: 'leer', text: 'Noch kein Hersteller. Bitte unten hinzufügen.' }));
+  function lieferantKnopf(name, zusatz) {
+    var aktiv = name === zustand.aktiv;
+    return el('button', {
+      type: 'button',
+      class: 'knopf lieferant-knopf' + (aktiv ? ' aktiv' : ''),
+      'aria-pressed': aktiv ? 'true' : 'false',
+      onclick: function () { lieferantWaehlen(name); }
+    }, el('span', { class: 'lk-name', text: name || 'Kein Lieferant – automatisch' }),
+      zusatz ? el('small', { class: 'lk-zusatz', text: zusatz }) : null,
+      aktiv ? el('span', { class: 'haken', text: '✓', 'aria-label': 'gewählt' }) : null);
+  }
+
+  function zeigeLieferanten() {
+    var oben = $('lieferant-auto');
+    leeren(oben);
+    oben.appendChild(lieferantKnopf('', ''));
+
+    var ausListe = $('lieferant-liste');
+    leeren(ausListe);
+    $('lieferant-liste-titel').classList.toggle('versteckt', !liste);
+    if (liste) {
+      $('lieferant-liste-titel').textContent = 'Aus der Artikelliste (' + liste.lieferanten.length + ')';
+      var frag = document.createDocumentFragment();
+      liste.lieferanten.forEach(function (l) {
+        frag.appendChild(lieferantKnopf(l.name, l.anzahl === 1 ? '1 Artikel' : tausender(l.anzahl) + ' Artikel'));
+      });
+      ausListe.appendChild(frag);
+    }
+
+    var eigene = $('lieferant-eigene');
+    leeren(eigene);
+    if (!zustand.hersteller.length) eigene.appendChild(el('div', { class: 'leer', text: 'Keine eigenen Einträge.' }));
     zustand.hersteller.forEach(function (name) {
-      var aktiv = name === zustand.aktiv;
-      liste.appendChild(el('div', { class: 'hersteller-zeile' },
+      eigene.appendChild(el('div', { class: 'lieferant-zeile' },
+        lieferantKnopf(name, ''),
         el('button', {
           type: 'button',
-          class: 'knopf hersteller-knopf' + (aktiv ? ' aktiv' : ''),
-          'aria-pressed': aktiv ? 'true' : 'false',
-          onclick: function () { herstellerWaehlen(name); }
-        }, el('span', { text: name }), aktiv ? el('span', { class: 'haken', text: '✓', 'aria-label': 'gewählt' }) : null),
-        el('button', {
-          type: 'button',
-          class: 'knopf hersteller-weg',
+          class: 'knopf lieferant-weg',
           'aria-label': name + ' löschen',
           text: '✕',
-          onclick: function () { herstellerLoeschen(name); }
+          onclick: function () { lieferantLoeschen(name); }
         })
       ));
     });
-    zeigeAktivenHersteller();
-    zeigeErfassen();
+    zeigeAktivenLieferanten();
   }
 
-  function karte(e) {
+  function eintragNormal(e) {
+    // Einträge sind seit dem Upgrade migriert; das hier fängt nur Lücken ab
+    if (e.menge != null) return e;
+    var k = {};
+    Object.keys(e).forEach(function (x) { k[x] = e[x]; });
+    return eintragMigrieren(k) || e;
+  }
+  function mengeText(e) {
+    return zahlDe(e.menge) + ' ' + (e.einheit || '');
+  }
+  function zaehlText(e) {
+    // „4 Stab à 6 m + 1,5 m lose“ – nur wenn in einer Verpackung gezählt wurde
+    if (!e.zaehleinheit || e.zaehleinheit === e.einheit) return '';
+    var t = zahlDe(e.gezaehlt) + ' ' + e.zaehleinheit + ' à ' + zahlDe(e.inhalt) + ' ' + e.einheit;
+    if (e.lose) t += ' + ' + zahlDe(e.lose) + ' ' + e.einheit + ' lose';
+    return t;
+  }
+
+  function karte(roh) {
+    var e = eintragNormal(roh);
     var mitte = el('div', { class: 'karte-mitte' },
       el('div', { class: 'karte-nummer' + (e.nummer ? '' : ' ohne'), text: e.nummer || 'ohne Nummer (Foto)' }),
-      el('div', { class: 'karte-meta', text: e.hersteller + ' · ' + datumText(e.ts) + ' ' + zeitText(e.ts) }),
+      e.kurztext ? el('div', { class: 'karte-kurztext', text: e.kurztext }) : null,
+      el('div', { class: 'karte-meta', text: (e.lieferant || e.hersteller || 'ohne Lieferant') + ' · ' + datumText(e.ts) + ' ' + zeitText(e.ts) }),
+      e.inListe === false && e.nummer ? el('div', { class: 'karte-marke', text: 'Nicht in Artikelliste' }) : null,
       e.bemerkung ? el('div', { class: 'karte-bemerkung', text: e.bemerkung }) : null,
       el('div', { class: 'karte-knoepfe' },
         el('button', { type: 'button', class: 'knopf knopf-neutral', text: 'Bearbeiten', onclick: function () { eintragBearbeiten(e.id); } }),
@@ -325,11 +659,13 @@
       bild = el('img', { class: 'karte-bild', alt: 'Foto ansehen', onclick: function () { fotoZeigen(e.id); } });
       if (e.thumb && /^data:image\//.test(e.thumb)) bild.src = e.thumb;
     }
+    var zt = zaehlText(e);
     return el('div', { class: 'karte', 'data-id': String(e.id) },
       bild,
       mitte,
       el('div', { class: 'karte-rechts' },
-        el('div', { class: 'karte-stueck' }, String(e.stueck), el('small', { text: ' Stück' }))
+        el('div', { class: 'karte-stueck' }, zahlDe(e.menge), el('small', { text: ' ' + (e.einheit || '') })),
+        zt ? el('div', { class: 'karte-zaehl', text: zt }) : null
       )
     );
   }
@@ -340,12 +676,12 @@
     $('reiter-zaehler').textContent = n ? String(n) : '';
 
     var sortiert = zustand.eintraege.slice().sort(function (a, b) { return b.ts - a.ts || b.id - a.id; });
-    var liste = $('liste');
-    leeren(liste);
-    if (!n) liste.appendChild(el('div', { class: 'leer', text: 'Noch keine Einträge.' }));
+    var ziel = $('liste');
+    leeren(ziel);
+    if (!n) ziel.appendChild(el('div', { class: 'leer', text: 'Noch keine Einträge.' }));
     var frag = document.createDocumentFragment();
     sortiert.forEach(function (e) { frag.appendChild(karte(e)); });
-    liste.appendChild(frag);
+    ziel.appendChild(frag);
 
     var info = $('export-info');
     if (!n) info.textContent = '';
@@ -358,24 +694,36 @@
     $('btn-export').disabled = !n || exportLaeuft;
   }
 
-  /* ---------- Hersteller ---------- */
-  function herstellerSpeichern() {
+  function zeigeListenStand() {
+    var t = $('artikelliste-stand');
+    if (!liste) {
+      t.textContent = 'Keine Artikelliste geladen – Nummern werden ohne Vorgabe erfasst.';
+      t.classList.add('warnung-text');
+      return;
+    }
+    t.classList.remove('warnung-text');
+    t.textContent = 'Stand ' + standText(liste.stand) + ' · ' + tausender(liste.artikel.length) + ' Artikel' +
+      (liste.importiert ? ' · geladen am ' + datumText(liste.importiert) : '');
+  }
+
+  /* ---------- Lieferant (früher „Hersteller“) ---------- */
+  function lieferantSpeichern() {
     return transaktion('einstellungen', 'readwrite', function (tx) {
       var s = tx.objectStore('einstellungen');
       s.put(zustand.hersteller, 'hersteller');
       s.put(zustand.aktiv, 'aktiv');
     });
   }
-  function herstellerWaehlen(name) {
+  function lieferantWaehlen(name) {
     zustand.aktiv = name;
-    zeigeHersteller();
-    herstellerSpeichern().then(function () {
+    zeigeLieferanten();
+    lieferantSpeichern().then(function () {
       zeigeSeite('erfassen');
     }).catch(function (e) { fehlerMeldung(speicherFehlerText(e)); });
   }
-  function herstellerHinzufuegen() {
-    var feld = $('f-hersteller-neu');
-    var name = bereinigen(feld.value);
+  function lieferantHinzufuegen() {
+    var feld = $('f-lieferant-neu');
+    var name = kurz(feld.value, 60);
     if (!name) { feld.classList.add('fehler'); feld.focus(); return; }
     feld.classList.remove('fehler');
     var vorhanden = zustand.hersteller.filter(function (h) { return h.toLowerCase() === name.toLowerCase(); })[0];
@@ -383,20 +731,20 @@
     zustand.hersteller.push(name);
     feld.value = '';
     feld.blur();
-    zeigeHersteller();
-    herstellerSpeichern().then(function () { meldung('„' + name + '“ hinzugefügt. Zum Auswählen antippen.'); })
+    zeigeLieferanten();
+    lieferantSpeichern().then(function () { meldung('„' + name + '“ hinzugefügt. Zum Auswählen antippen.'); })
       .catch(function (e) { fehlerMeldung(speicherFehlerText(e)); });
   }
-  function herstellerLoeschen(name) {
-    var anzahl = zustand.eintraege.filter(function (e) { return e.hersteller === name; }).length;
-    var text = ['Den Hersteller aus der Auswahl entfernen?'];
+  function lieferantLoeschen(name) {
+    var anzahl = zustand.eintraege.filter(function (e) { return (e.lieferant || e.hersteller) === name; }).length;
+    var text = ['Den Eintrag aus der Auswahl entfernen?'];
     if (anzahl) text.push('Die ' + anzahl + ' bereits erfassten Einträge bleiben erhalten.');
     frage('„' + name + '“ löschen?', text, 'Ja, löschen', 'knopf-rot').then(function (ja) {
       if (!ja) return;
       zustand.hersteller = zustand.hersteller.filter(function (h) { return h !== name; });
-      if (zustand.aktiv === name) zustand.aktiv = '';
-      zeigeHersteller();
-      return herstellerSpeichern();
+      if (zustand.aktiv === name && !(liste && liste.lieferanten.some(function (l) { return l.name === name; }))) zustand.aktiv = '';
+      zeigeLieferanten();
+      return lieferantSpeichern();
     }).catch(function (e) { fehlerMeldung(speicherFehlerText(e)); });
   }
 
@@ -437,21 +785,77 @@
   }
 
   /* ---------- Erfassen: Anzeige und Schritte ---------- */
+  function gleicheNummer(nummer, lieferant, ohneId) {
+    var n = String(nummer || '').toLowerCase(), l = String(lieferant || '').toLowerCase();
+    if (!n) return 0;
+    return zustand.eintraege.filter(function (e) {
+      if (e.id === ohneId || !e.nummer || e.nummer.toLowerCase() !== n) return false;
+      var el2 = String(e.lieferant || e.hersteller || '').toLowerCase();
+      return !l || !el2 || el2 === l;
+    }).length;
+  }
+
+  function zeigeArtikel() {
+    var a = zustand.artikel;
+    var wert = $('nummer-wert');
+    wert.textContent = zustand.nummer;
+    wert.classList.toggle('lang', zustand.nummer.length > 12);
+    $('artikel-text').textContent = a && a.kurztext ? a.kurztext : '';
+    var meta = [];
+    if (a && a.lieferant) meta.push(a.lieferant);
+    var schon = a && zustand.schritt === 'stueck' ? gleicheNummer(zustand.nummer, a.lieferant, -1) : 0;
+    if (schon) meta.push('bereits ' + schon + '× erfasst');
+    $('artikel-meta').textContent = meta.join(' · ');
+    var warn = $('artikel-warnung');
+    var unbekannt = !!a && !a.inListe && !a.foto;
+    warn.classList.toggle('versteckt', !unbekannt);
+    warn.textContent = unbekannt ? (liste ? 'Nicht in Artikelliste' : 'Nicht in Artikelliste (keine Liste geladen)') : '';
+    var hinweis = [];
+    if (a && a.ueber === 'bestell') hinweis.push('gefunden über Bestellnummer ' + a.eingabe);
+    if (a && a.ueber === 'ean') hinweis.push('gefunden über EAN ' + a.eingabe);
+    if (a && a.hinweis) hinweis.push(a.hinweis);
+    $('artikel-hinweis').textContent = hinweis.join(' · ');
+  }
+
+  function zeigeMenge() {
+    var a = zustand.artikel;
+    var block = $('eingabe');
+    var banner = $('zaehl-banner');
+    var lose = mitLose(a);
+    block.classList.toggle('mit-lose', lose);
+    banner.classList.toggle('verpackung', lose);
+    banner.classList.toggle('fehlt', !!a && !a.zaehleinheit);
+    banner.classList.toggle('waehlbar', !!(a && a.waehlbar));
+    $('zb-einheit').textContent = a && a.zaehleinheit ? grossEinheit(a.zaehleinheit) : 'EINHEIT WÄHLEN';
+    $('zb-inhalt').textContent = lose ? '(je ' + zahlDe(a.zaehlinhalt) + ' ' + a.einheit + ')' : '';
+    $('zb-aendern').classList.toggle('versteckt', !(a && a.waehlbar));
+    var m = mengeBerechnen();
+    $('zb-ergebnis').textContent = lose && m && (zustand.gezaehlt || zustand.lose) ? '= ' + zahlDe(m.menge) + ' ' + a.einheit : '';
+
+    $('f-stueck').textContent = zustand.gezaehlt;
+    $('f-lose').textContent = zustand.lose;
+    $('mf-einheit').textContent = a ? a.zaehleinheit : '';
+    $('mf-lose-einheit').textContent = a ? a.einheit : '';
+    var feld = lose ? zustand.feld : 'gezaehlt';
+    $('feld-gezaehlt').classList.toggle('aktiv', feld === 'gezaehlt');
+    $('feld-lose').classList.toggle('aktiv', feld === 'lose');
+    $('feld-gezaehlt').setAttribute('aria-pressed', feld === 'gezaehlt' ? 'true' : 'false');
+    $('feld-lose').setAttribute('aria-pressed', feld === 'lose' ? 'true' : 'false');
+    $('btn-komma').classList.toggle('versteckt', !dezimalErlaubt(feldEinheit(feld)));
+  }
+
   function zeigeErfassen() {
     var seite = $('seite-erfassen');
-    var schritt = zustand.aktiv ? zustand.schritt : 'ohne';
     seite.setAttribute('data-modus', zustand.modus);
-    seite.setAttribute('data-schritt', schritt);
+    seite.setAttribute('data-schritt', zustand.schritt);
     ['scan', 'hand'].forEach(function (m) {
       var b = $('btn-modus-' + m), an = zustand.modus === m;
       b.classList.toggle('aktiv', an);
       b.setAttribute('aria-pressed', an ? 'true' : 'false');
     });
-    var wert = $('nummer-wert');
-    wert.textContent = zustand.nummer;
-    wert.classList.toggle('lang', zustand.nummer.length > 12);
-    $('f-stueck').textContent = zustand.stueck;
-    if (zustand.stueck) $('stueck-zeile').classList.remove('fehler');
+    zeigeAktivenLieferanten();
+    zeigeArtikel();
+    zeigeMenge();
     zeigeFoto();
     kameraAbgleichen();
   }
@@ -464,20 +868,126 @@
   function neuerArtikel() {
     zustand.schritt = 'nummer';
     zustand.nummer = '';
-    zustand.stueck = '';
+    zustand.artikel = null;
+    zustand.gezaehlt = '';
+    zustand.lose = '';
+    zustand.feld = 'gezaehlt';
     $('f-nummer').value = '';
     $('f-nummer').classList.remove('fehler');
-    $('stueck-zeile').classList.remove('fehler');
+    $('mengen').classList.remove('fehler');
+    vorschlaegeZeigen([]);
     zeigeErfassen();
     if (zustand.modus === 'hand' && zustand.seite === 'erfassen') fokusNummer();
   }
 
-  function nummerGefunden(nummer, scanWert) {
-    zustand.nummer = nummer;
+  /* Artikel steht fest: weiter zur Mengeneingabe */
+  function artikelUebernehmen(a, scanWert) {
+    var gleich = zustand.artikel && zustand.artikel.zaehleinheit === a.zaehleinheit && zustand.artikel.einheit === a.einheit;
+    var behalten = zustand.schritt === 'stueck' && gleich;
+    zustand.artikel = a;
+    zustand.nummer = a.nummer;
     zustand.scanWert = scanWert || '';
+    if (!behalten) { zustand.gezaehlt = ''; zustand.lose = ''; }
+    zustand.feld = 'gezaehlt';
     zustand.schritt = 'stueck';
+    $('mengen').classList.remove('fehler');
+    vorschlaegeZeigen([]);
     zeigeErfassen();
     entwurfMerken();
+  }
+
+  /* Auswahl der Einheit (unbekannte Nummer, Foto, Einheit fehlt in der Liste) */
+  function einheitDialog(titel, vorweg, abbrechenText) {
+    var raster = el('div', { class: 'einheiten-raster' });
+    EINHEITEN_WAHL.forEach(function (e) {
+      raster.appendChild(dialogWahl(e, { class: 'knopf knopf-neutral einheit-wahl', 'data-einheit': e }, e));
+    });
+    return dialog({
+      titel: titel,
+      inhalt: (vorweg || []).concat([el('p', { class: 'dialog-frage', text: 'In welcher Einheit wird gezählt?' }), raster]),
+      knoepfe: [{ text: abbrechenText || 'Abbrechen', wert: false, klasse: 'knopf-neutral' }]
+    });
+  }
+  function einheitNachwaehlen(a) {
+    // Einheit fehlt in der Liste: nicht raten, sondern wählen lassen
+    return einheitDialog('Einheit fehlt in der Artikelliste', [
+      el('p', { class: 'dialog-artikel', text: a.nummer + (a.kurztext ? ' – ' + a.kurztext : '') })
+    ]).then(function (e) {
+      if (!e) return null;
+      a.einheit = e; a.zaehleinheit = e; a.zaehlinhalt = 1; a.einheitGewaehlt = true; a.waehlbar = true;
+      return a;
+    });
+  }
+
+  /* Wahl zwischen mehreren Artikeln (doppelte Nummer oder „Meinten Sie …?“) */
+  function artikelWahlKnopf(a, i) {
+    var bevorzugt = !!zustand.aktiv && a.lieferant.toLowerCase() === zustand.aktiv.toLowerCase();
+    return dialogWahl(i, { class: 'wahl-knopf' + (bevorzugt ? ' bevorzugt' : '') },
+      el('span', { class: 'wahl-kopf' }, el('span', { class: 'wahl-lieferant', text: a.lieferant || 'ohne Lieferant' }),
+        el('span', { class: 'wahl-nummer', text: a.nummer })),
+      el('span', { class: 'wahl-text', text: a.kurztext || '–' }),
+      el('span', { class: 'wahl-einheit', text: 'Zählen in ' + (a.zaehleinheit ? a.zaehleinheit + (mitLose(a) ? ' (je ' + zahlDe(a.zaehlinhalt) + ' ' + a.einheit + ')' : '') : '? (Einheit fehlt)') }));
+  }
+
+  /* Nummer (gescannt oder getippt) nachschlagen und ggf. nachfragen. Liefert true, wenn ein Artikel gewählt wurde. */
+  function nummerEingegeben(roh, scanWert) {
+    var eingabe = kurz(roh, 250);
+    if (!eingabe || zustand.sucht) return Promise.resolve(false);
+    zustand.sucht = true;
+    var erg = nachschlagen(eingabe);
+    var exakt = erg.stufe === 'nummer' || erg.stufe === 'bestell' || erg.stufe === 'ean';
+    var ueber = erg.stufe === 'nummer' ? '' : erg.stufe;
+    var weiter;
+    if (exakt && erg.treffer.length === 1) {
+      weiter = Promise.resolve(artikelKopie(erg.treffer[0], { eingabe: eingabe, ueber: ueber }));
+    } else if (exakt) {
+      weiter = dialog({
+        titel: 'Welcher Artikel?',
+        inhalt: [el('p', { text: (erg.stufe === 'nummer' ? 'Die Nummer „' : 'Die Bestellnummer „') + eingabe + '“ gibt es ' + erg.treffer.length + '× in der Artikelliste. Bitte den Lieferanten wählen:' }),
+          el.apply(null, ['div', { class: 'wahl-liste' }].concat(erg.treffer.map(artikelWahlKnopf)))],
+        knoepfe: [{ text: 'Abbrechen', wert: false, klasse: 'knopf-neutral' }]
+      }).then(function (i) {
+        return typeof i === 'number' ? artikelKopie(erg.treffer[i], { eingabe: eingabe, ueber: ueber }) : null;
+      });
+    } else if (erg.stufe === 'aehnlich') {
+      var kandidaten = erg.treffer.slice(0, 8);
+      weiter = dialog({
+        titel: 'Meinten Sie …?',
+        inhalt: [el('p', { text: '„' + eingabe + '“ steht so nicht in der Artikelliste. Ähnlich geschrieben:' }),
+          el.apply(null, ['div', { class: 'wahl-liste' }].concat(kandidaten.map(artikelWahlKnopf)))],
+        knoepfe: [
+          { text: 'Nein – als unbekannte Nummer erfassen', wert: 'unbekannt', klasse: 'knopf-neutral' },
+          { text: 'Abbrechen', wert: false, klasse: 'knopf-neutral' }
+        ]
+      }).then(function (i) {
+        if (typeof i === 'number') return artikelKopie(kandidaten[i], { eingabe: eingabe, ueber: 'aehnlich' });
+        return i === 'unbekannt' ? unbekannt(eingabe) : null;
+      });
+    } else {
+      weiter = unbekannt(eingabe);
+    }
+    return weiter.then(function (a) {
+      if (a && !a.zaehleinheit) return einheitNachwaehlen(a);
+      return a;
+    }).then(function (a) {
+      zustand.sucht = false;
+      if (!a) return false;
+      artikelUebernehmen(a, scanWert);
+      return true;
+    }, function (e) {
+      zustand.sucht = false;
+      throw e;
+    });
+  }
+  function unbekannt(eingabe) {
+    var vorweg = [
+      el('p', { class: 'warnung', text: liste ? 'Nummer „' + eingabe + '“ ist nicht in der Artikelliste (Stand ' + standText(liste.stand) + ').'
+        : 'Es ist keine Artikelliste geladen. Nummer „' + eingabe + '“ wird ohne Vorgabe erfasst.' }),
+      'Trotzdem erfassen? Der Eintrag wird markiert.'
+    ];
+    return einheitDialog('Nicht in Artikelliste', vorweg).then(function (e) {
+      return e ? freierArtikel(eingabe, e, false) : null;
+    });
   }
 
   function modusSetzen(modus) {
@@ -503,15 +1013,59 @@
     }
     feld.classList.remove('fehler');
     feld.blur();
-    nummerGefunden(nummer);
+    nummerEingegeben(nummer).then(function (ok) {
+      if (!ok && zustand.schritt === 'nummer') fokusNummer();
+    });
+  }
+
+  /* Vorschläge beim Tippen (ab 3 Zeichen, höchstens 6) */
+  var vorschlagTimer = null;
+  function vorschlagGewaehlt(a) {
+    if (zustand.schritt !== 'nummer' || zustand.sucht) return;
+    $('f-nummer').blur();
+    var k = artikelKopie(a, { eingabe: bereinigen($('f-nummer').value), ueber: '' });
+    if (k.zaehleinheit) { artikelUebernehmen(k); return; }
+    zustand.sucht = true;
+    einheitNachwaehlen(k).then(function (x) {
+      zustand.sucht = false;
+      if (x) artikelUebernehmen(x);
+    });
+  }
+  function vorschlaegeZeigen(treffer) {
+    var box = $('vorschlaege');
+    leeren(box);
+    box.classList.toggle('versteckt', !treffer.length);
+    treffer.forEach(function (a) {
+      box.appendChild(el('button', {
+        type: 'button', class: 'vorschlag',
+        onmousedown: function (ev) { ev.preventDefault(); }, // Tastatur bleibt bis zum Antippen offen
+        onclick: function () { vorschlagGewaehlt(a); }
+      },
+      el('span', { class: 'vs-kopf' }, el('span', { class: 'vs-nummer', text: a.nummer }), el('span', { class: 'vs-lieferant', text: a.lieferant })),
+      el('span', { class: 'vs-text', text: a.kurztext || '–' })));
+    });
+  }
+  function vorschlaegeAktualisieren() {
+    clearTimeout(vorschlagTimer);
+    vorschlagTimer = setTimeout(function () {
+      if (zustand.schritt !== 'nummer') return;
+      vorschlaegeZeigen(vorschlaege($('f-nummer').value));
+    }, 60);
   }
 
   function nummerKorrigieren() {
+    if (zustand.sucht) return;
+    var bisher = zustand.artikel && zustand.artikel.eingabe ? zustand.artikel.eingabe : zustand.nummer;
     if (zustand.modus === 'hand') {
-      $('f-nummer').value = zustand.nummer;
+      $('f-nummer').value = bisher;
       zustand.schritt = 'nummer';
+      zustand.artikel = null;
+      zustand.gezaehlt = '';
+      zustand.lose = '';
       zeigeErfassen();
+      entwurfMerken();
       fokusNummer();
+      vorschlaegeAktualisieren();
       return;
     }
     var feld = el('input', {
@@ -519,7 +1073,7 @@
       autocorrect: 'off', spellcheck: 'false', maxlength: '250', enterkeyhint: 'done', 'data-fokus': true,
       'aria-label': 'Artikelnummer'
     });
-    feld.value = zustand.nummer;
+    feld.value = bisher;
     enterKlicktErstenKnopf(feld);
     var fehler = el('div', { class: 'dialog-fehler' });
     dialog({
@@ -539,9 +1093,8 @@
       ]
     }).then(function (ok) {
       if (!ok || zustand.schritt !== 'stueck') return;
-      zustand.nummer = bereinigen(feld.value);
-      zeigeErfassen();
-      entwurfMerken();
+      // Neue Nummer neu nachschlagen; bei Abbruch bleibt der bisherige Artikel
+      return nummerEingegeben(feld.value, zustand.scanWert);
     });
   }
 
@@ -551,23 +1104,65 @@
     entwurfMerken();
   }
 
+  /* Einheit ändern (nur bei unbekannter Nummer, Foto oder fehlender Einheit) */
+  function einheitAendern() {
+    var a = zustand.artikel;
+    if (!a || !a.waehlbar || zustand.sucht) return;
+    zustand.sucht = true;
+    einheitDialog('Einheit ändern').then(function (e) {
+      zustand.sucht = false;
+      if (!e || zustand.artikel !== a) return;
+      a.einheit = e;
+      a.zaehleinheit = e;
+      a.zaehlinhalt = 1;
+      if (a.inListe) a.einheitGewaehlt = true;
+      if (!dezimalErlaubt(e)) zustand.gezaehlt = zustand.gezaehlt.split(',')[0].replace(/^0+/, '');
+      zustand.lose = '';
+      zustand.feld = 'gezaehlt';
+      zeigeErfassen();
+      entwurfMerken();
+    });
+  }
+
   /* ---------- Ziffernblock ---------- */
   function stueckBearbeitbar() {
-    return zustand.seite === 'erfassen' && zustand.aktiv && (zustand.schritt === 'stueck' || zustand.schritt === 'foto');
+    return zustand.seite === 'erfassen' && !zustand.sucht && (zustand.schritt === 'stueck' || zustand.schritt === 'foto') && !!zustand.artikel;
+  }
+  function aktivesFeld() { return mitLose(zustand.artikel) ? zustand.feld : 'gezaehlt'; }
+  function feldWaehlen(feld) {
+    if (!stueckBearbeitbar()) return;
+    zustand.feld = feld === 'lose' && mitLose(zustand.artikel) ? 'lose' : 'gezaehlt';
+    zeigeMenge();
   }
   function ziffer(z) {
     if (!stueckBearbeitbar()) return;
-    var s = zustand.stueck;
-    if (s.length >= STUECK_STELLEN || (s === '' && z === '0')) return; // nur ganze Zahlen ab 1
-    zustand.stueck = s + z;
-    $('f-stueck').textContent = zustand.stueck;
-    $('stueck-zeile').classList.remove('fehler');
+    var feld = aktivesFeld();
+    var dez = dezimalErlaubt(feldEinheit(feld));
+    var s = zustand[feld];
+    if (z === ',') {
+      if (!dez || s.indexOf(',') >= 0) return;
+      s = (s === '' ? '0' : s) + ',';
+    } else if (s.indexOf(',') >= 0) {
+      if (s.length - s.indexOf(',') - 1 >= KOMMA_STELLEN) return;
+      s += z;
+    } else if (s === '0') {
+      if (z === '0') return;
+      s = z;
+    } else {
+      if (s.length >= GANZ_STELLEN) return;
+      if (s === '' && z === '0' && !dez) return; // ganze Zahlen ohne führende 0
+      s += z;
+    }
+    zustand[feld] = s;
+    $('mengen').classList.remove('fehler');
+    zeigeMenge();
     entwurfMerken();
   }
   function zifferWeg() {
     if (!stueckBearbeitbar()) return;
-    zustand.stueck = zustand.stueck.slice(0, -1);
-    $('f-stueck').textContent = zustand.stueck;
+    var feld = aktivesFeld();
+    zustand[feld] = zustand[feld].slice(0, -1);
+    zeigeMenge();
     entwurfMerken();
   }
 
@@ -576,13 +1171,18 @@
   function entwurfSchreiben() {
     clearTimeout(entwurfTimer);
     var s = zustand.schritt;
-    if (s === 'stueck' || s === 'foto') {
+    if ((s === 'stueck' || s === 'foto') && zustand.artikel) {
       return einstellungSchreiben('entwurf', {
+        v: 2,
         nummer: s === 'stueck' ? zustand.nummer : '',
-        stueck: zustand.stueck,
+        artikel: artikelKopie(zustand.artikel),
+        gezaehlt: zustand.gezaehlt,
+        lose: zustand.lose,
+        feld: zustand.feld,
         bemerkung: s === 'foto' ? $('f-beschreibung').value : '',
         foto: s === 'foto',
-        modus: zustand.modus
+        modus: zustand.modus,
+        scanWert: zustand.scanWert
       });
     }
     return einstellungLoeschen('entwurf');
@@ -593,23 +1193,50 @@
       entwurfSchreiben().catch(function () { /* Entwurf ist nur Komfort */ });
     }, 250);
   }
-  /* Entwurf aus der Datenbank übernehmen (auch im Format der Vorversion) */
+  function eingabeText(s, dezimal) {
+    var t = String(s == null ? '' : s).replace('.', ',');
+    return isNaN(zahlLesen(t, dezimal)) ? '' : t;
+  }
+  /* Entwurf aus der Datenbank übernehmen (auch im Format der Vorversionen) */
   function entwurfUebernehmen(entwurf, foto) {
     entwurf = entwurf || {};
-    var nummer = bereinigen(entwurf.nummer);
+    var nummer = kurz(entwurf.nummer, 250);
     var bemerkung = bereinigen(entwurf.bemerkung);
-    zustand.stueck = nurZiffern(entwurf.stueck);
-    if ((foto && foto.buf) || entwurf.foto) {
+    var a = artikelAusEntwurf(entwurf.artikel);
+    var istFoto = (foto && foto.buf) || entwurf.foto;
+    zustand.gezaehlt = '';
+    zustand.lose = '';
+    zustand.feld = entwurf.feld === 'lose' ? 'lose' : 'gezaehlt';
+    if (entwurf.v !== 2) {
+      // bis v7: { nummer, stueck, bemerkung, foto, modus } – gezählt wurde in Stück
+      var stueck = String(entwurf.stueck == null ? '' : entwurf.stueck).replace(/\D+/g, '').replace(/^0+/, '').slice(0, GANZ_STELLEN);
+      a = null;
+      if (istFoto) a = freierArtikel('', 'Stück', true);
+      else if (nummer) {
+        var erg = nachschlagen(nummer);
+        a = erg.stufe === 'nummer' && erg.treffer.length === 1 ? artikelKopie(erg.treffer[0], { eingabe: nummer }) : freierArtikel(nummer, 'Stück', false);
+        if (!a.zaehleinheit) { a.einheit = 'Stück'; a.zaehleinheit = 'Stück'; a.zaehlinhalt = 1; a.einheitGewaehlt = true; a.waehlbar = true; }
+      }
+      if (a && a.zaehleinheit === 'Stück' && a.einheit === 'Stück') zustand.gezaehlt = stueck;
+    } else if (a) {
+      zustand.gezaehlt = eingabeText(entwurf.gezaehlt, dezimalErlaubt(a.zaehleinheit));
+      zustand.lose = mitLose(a) ? eingabeText(entwurf.lose, dezimalErlaubt(a.einheit)) : '';
+      zustand.scanWert = kurz(entwurf.scanWert, 250);
+    }
+    if (istFoto) {
       if (foto && foto.buf) zustand.entwurfFoto = foto;
       zustand.schritt = 'foto';
       zustand.nummer = '';
-      // Vorversion: Foto konnte zusätzlich eine Nummer haben – sie geht nicht verloren
+      zustand.artikel = a && a.foto ? a : freierArtikel('', 'Stück', true);
+      // v6: Foto konnte zusätzlich eine Nummer haben – sie geht nicht verloren
       $('f-beschreibung').value = nummer && entwurf.foto === undefined ? (bemerkung ? nummer + ' – ' + bemerkung : nummer) : bemerkung;
-    } else if (nummer) {
+    } else if (nummer && a) {
       zustand.schritt = 'stueck';
-      zustand.nummer = nummer;
+      zustand.nummer = a.nummer || nummer;
+      zustand.artikel = a;
     } else {
-      zustand.stueck = '';
+      zustand.gezaehlt = '';
+      zustand.lose = '';
     }
   }
 
@@ -693,11 +1320,14 @@
   }
   /* „Ohne Nummer – mit Foto“: öffnet sofort die Kamera des Geräts */
   function fotoStarten() {
-    if (!zustand.aktiv) return;
+    if (zustand.sucht) return;
     if (zustand.schritt !== 'foto') {
       zustand.schritt = 'foto';
       zustand.nummer = '';
-      zustand.stueck = '';
+      zustand.artikel = freierArtikel('', 'Stück', true); // Einheit wählbar, Standard Stück
+      zustand.gezaehlt = '';
+      zustand.lose = '';
+      zustand.feld = 'gezaehlt';
       $('f-beschreibung').value = '';
       zeigeErfassen(); // stoppt die eingebettete Kamera, damit die Foto-App sie bekommt
       entwurfMerken();
@@ -732,7 +1362,7 @@
   }
   /* Kamera-App ohne Foto geschlossen: wenn noch gar kein Foto da ist, zurück zum vorherigen Modus */
   function fotoAbgebrochen() {
-    if (zustand.schritt === 'foto' && !zustand.entwurfFoto && !zustand.fotoLaeuft && !zustand.stueck && !$('f-beschreibung').value) {
+    if (zustand.schritt === 'foto' && !zustand.entwurfFoto && !zustand.fotoLaeuft && !zustand.gezaehlt && !$('f-beschreibung').value) {
       fotoAbbrechen();
     }
   }
@@ -763,9 +1393,15 @@
   }
 
   /* ---------- Speichern ---------- */
-  function gleicheNummer(nummer, ohneId) {
-    var n = nummer.toLowerCase();
-    return zustand.eintraege.filter(function (e) { return e.id !== ohneId && e.nummer && e.nummer.toLowerCase() === n; }).length;
+  function hinweisFuer(a) {
+    var t = [];
+    if (!a.inListe && !a.foto) t.push(liste ? 'Nicht in Artikelliste' : 'Nicht in Artikelliste (keine Liste geladen)');
+    if (a.ueber === 'bestell') t.push('gefunden über Bestellnummer ' + a.eingabe);
+    if (a.ueber === 'ean') t.push('gefunden über EAN ' + a.eingabe);
+    if (a.ueber === 'aehnlich') t.push('Eingabe „' + a.eingabe + '“ als ' + a.nummer + ' bestätigt');
+    if (a.einheitGewaehlt) t.push('Einheit beim Zählen gewählt (fehlt in Artikelliste)');
+    if (a.hinweis) t.push(a.hinweis);
+    return t.join('; ');
   }
 
   function speichern() {
@@ -773,34 +1409,47 @@
     // Sonst würde das Foto erst nach dem Speichern fertig und am nächsten Artikel hängen
     if (zustand.fotoLaeuft) { meldung('Das Foto wird noch verarbeitet. Bitte kurz warten und dann noch einmal „Speichern“ antippen.', { dauer: 3500 }); return; }
     var mitFoto = zustand.schritt === 'foto';
+    var a = zustand.artikel;
     var nummer = mitFoto ? '' : bereinigen(zustand.nummer);
     var foto = mitFoto ? zustand.entwurfFoto : null;
     var bemerkung = mitFoto ? bereinigen($('f-beschreibung').value) : '';
-    var stueck = stueckLesen(zustand.stueck);
 
     if (mitFoto && !foto) {
       fehlerMeldung('Bitte zuerst ein Foto aufnehmen.');
       return;
     }
     if (!mitFoto && !nummer) { neuerArtikel(); return; }
-    if (stueck < 1) {
-      $('stueck-zeile').classList.add('fehler');
-      fehlerMeldung('Bitte die Stückzahl eintippen (mindestens 1).');
+    if (!a.zaehleinheit) { einheitAendern(); return; }
+    var m = mengeBerechnen();
+    if (!m || !(m.menge > 0)) {
+      $('mengen').classList.add('fehler');
+      fehlerMeldung(mitLose(a) ? 'Bitte eintippen, wie viele ' + a.zaehleinheit + ' (und ggf. wie viel lose) gezählt wurden.'
+        : 'Bitte die Menge in ' + a.zaehleinheit + ' eintippen (mehr als 0).');
       return;
     }
 
     var eintrag = {
       ts: Date.now(),
       geraet: zustand.geraet,
-      hersteller: zustand.aktiv,
+      lieferant: a.lieferant || '',
       nummer: nummer,
-      stueck: stueck,
+      kurztext: a.kurztext || '',
+      gezaehlt: m.gezaehlt,
+      zaehleinheit: a.zaehleinheit,
+      inhalt: a.zaehlinhalt,
+      lose: m.lose,
+      menge: m.menge,
+      einheit: a.einheit,
+      einheitSh: a.inListe && !a.einheitGewaehlt ? (a.einheitOriginal || a.einheit) : a.einheit,
+      inListe: !!a.inListe,
+      hinweis: hinweisFuer(a),
       bemerkung: bemerkung,
       hatFoto: !!foto,
       thumb: foto ? foto.thumb : ''
     };
-    var schonDa = nummer ? gleicheNummer(nummer, -1) : 0;
-    var vorher = { schritt: zustand.schritt, nummer: zustand.nummer, stueck: zustand.stueck, foto: foto, bemerkung: $('f-beschreibung').value };
+    var schonDa = nummer ? gleicheNummer(nummer, eintrag.lieferant, -1) : 0;
+    var vorher = { schritt: zustand.schritt, nummer: zustand.nummer, artikel: a, gezaehlt: zustand.gezaehlt, lose: zustand.lose,
+      feld: zustand.feld, foto: foto, bemerkung: $('f-beschreibung').value, scanWert: zustand.scanWert };
 
     zustand.speichert = true;
     clearTimeout(entwurfTimer); // sonst schreibt der Timer den Entwurf nach dem Speichern zurück
@@ -824,7 +1473,8 @@
       zustand.eintraege.push(eintrag);
       zeigeEintraege();
       vibrieren(80);
-      erfolg(['✓ ' + (nummer || 'Foto-Artikel'), '· ' + stueck + ' Stück'],
+      var zt = mitLose(a) ? zahlDe(eintrag.gezaehlt) + ' ' + eintrag.zaehleinheit + (eintrag.lose ? ' + ' + zahlDe(eintrag.lose) + ' ' + eintrag.einheit : '') + ' = ' : '';
+      erfolg(['✓ ' + (nummer || 'Foto-Artikel'), '· ' + zt + mengeText(eintrag)],
         schonDa ? 'bereits ' + schonDa + '× erfasst' : '',
         function () { rueckgaengig(eintrag); });
     }).catch(function (e) {
@@ -832,7 +1482,11 @@
       if (zustand.schritt === 'nummer' && !zustand.nummer) {
         zustand.schritt = vorher.schritt;
         zustand.nummer = vorher.nummer;
-        zustand.stueck = vorher.stueck;
+        zustand.artikel = vorher.artikel;
+        zustand.gezaehlt = vorher.gezaehlt;
+        zustand.lose = vorher.lose;
+        zustand.feld = vorher.feld;
+        zustand.scanWert = vorher.scanWert;
         zustand.entwurfFoto = vorher.foto;
         $('f-beschreibung').value = vorher.bemerkung;
         zeigeErfassen();
@@ -852,46 +1506,71 @@
     }).then(function () {
       zustand.eintraege = zustand.eintraege.filter(function (x) { return x.id !== eintrag.id; });
       zeigeEintraege();
-      erfolg(['Entfernt:', eintrag.nummer || 'Foto-Artikel', '· ' + eintrag.stueck + ' Stück'], '', null, true);
+      if (zustand.schritt === 'stueck') zeigeArtikel(); // „bereits X× erfasst“ stimmt sonst nicht mehr
+      erfolg(['Entfernt:', eintrag.nummer || 'Foto-Artikel', '· ' + mengeText(eintrag)], '', null, true);
     }).catch(function (err) { fehlerMeldung(speicherFehlerText(err)); });
   }
 
   /* ---------- Bearbeiten / Löschen ---------- */
   function eintragFinden(id) { return zustand.eintraege.filter(function (e) { return e.id === id; })[0]; }
 
+  function zahlFeldEingabe(id, dezimal) {
+    return el('input', { class: 'eingabe', type: 'text', id: id, inputmode: dezimal ? 'decimal' : 'numeric', maxlength: '10', autocomplete: 'off' });
+  }
+
   function eintragBearbeiten(id) {
-    var e = eintragFinden(id);
-    if (!e) return;
+    var roh = eintragFinden(id);
+    if (!roh) return;
+    var e = eintragNormal(roh);
+    var mitLoseFeld = !!e.zaehleinheit && e.zaehleinheit !== e.einheit;
+    var dezG = dezimalErlaubt(e.zaehleinheit), dezL = dezimalErlaubt(e.einheit);
     var fNummer = el('input', { class: 'eingabe', type: 'text', id: 'b-nummer', autocomplete: 'off', autocapitalize: 'characters', autocorrect: 'off', spellcheck: 'false', maxlength: '250' });
-    var fStueck = el('input', { class: 'eingabe', type: 'text', id: 'b-stueck', inputmode: 'numeric', pattern: '[0-9]*', maxlength: '6', autocomplete: 'off' });
+    var fGezaehlt = zahlFeldEingabe('b-gezaehlt', dezG);
+    var fLose = mitLoseFeld ? zahlFeldEingabe('b-lose', dezL) : null;
     var fBem = el('input', { class: 'eingabe', type: 'text', id: 'b-bemerkung', maxlength: '200', autocomplete: 'off' });
     var fehler = el('div', { class: 'dialog-fehler' });
+    var ergebnis = el('p', { class: 'hinweis b-ergebnis' });
     fNummer.value = e.nummer;
-    fStueck.value = String(e.stueck);
+    fGezaehlt.value = zahlDe(e.gezaehlt);
+    if (fLose) fLose.value = e.lose ? zahlDe(e.lose) : '';
     fBem.value = e.bemerkung || '';
+    function rechnen() {
+      var g = zahlLesen(fGezaehlt.value, dezG), l = fLose ? zahlLesen(fLose.value, dezL) : 0;
+      if (isNaN(g) || isNaN(l)) return null;
+      return { gezaehlt: g, lose: fLose ? l : null, menge: runden(g * (e.inhalt || 1) + l) };
+    }
+    function zeigen() {
+      var r = rechnen();
+      ergebnis.textContent = r ? '= ' + zahlDe(r.menge) + ' ' + e.einheit : '';
+    }
+    fGezaehlt.addEventListener('input', zeigen);
+    if (fLose) fLose.addEventListener('input', zeigen);
+    zeigen();
+    var inhalt = [
+      el('p', { text: [e.kurztext, e.lieferant || e.hersteller, datumText(e.ts) + ' ' + zeitText(e.ts)].filter(Boolean).join(' · ') }),
+      el('label', { class: 'feld-label', for: 'b-nummer', text: 'Artikelnummer' }), fNummer,
+      el('label', { class: 'feld-label', for: 'b-gezaehlt', text: 'Gezählt in ' + e.zaehleinheit + (mitLoseFeld ? ' (je ' + zahlDe(e.inhalt) + ' ' + e.einheit + ')' : '') }), fGezaehlt
+    ];
+    if (fLose) inhalt.push(el('label', { class: 'feld-label', for: 'b-lose', text: '+ lose in ' + e.einheit }), fLose);
+    inhalt.push(ergebnis, el('label', { class: 'feld-label', for: 'b-bemerkung', text: 'Beschreibung' }), fBem, fehler);
     dialog({
       titel: 'Eintrag bearbeiten',
-      inhalt: [
-        el('p', { text: e.hersteller + ' · ' + datumText(e.ts) + ' ' + zeitText(e.ts) }),
-        el('label', { class: 'feld-label', for: 'b-nummer', text: 'Artikelnummer' }), fNummer,
-        el('label', { class: 'feld-label', for: 'b-stueck', text: 'Stückzahl' }), fStueck,
-        el('label', { class: 'feld-label', for: 'b-bemerkung', text: 'Beschreibung' }), fBem,
-        fehler
-      ],
+      inhalt: inhalt,
       knoepfe: [
         {
           text: 'Speichern', wert: true, klasse: 'knopf-haupt',
           pruefen: function () {
-            fNummer.classList.remove('fehler');
-            fStueck.classList.remove('fehler');
+            [fNummer, fGezaehlt, fLose].forEach(function (f) { if (f) f.classList.remove('fehler'); });
             if (!bereinigen(fNummer.value) && !e.hatFoto) {
               fNummer.classList.add('fehler');
               fehler.textContent = 'Artikelnummer fehlt (kein Foto vorhanden).';
               return false;
             }
-            if (stueckLesen(fStueck.value) < 1) {
-              fStueck.classList.add('fehler');
-              fehler.textContent = 'Stückzahl: mindestens 1, nur ganze Zahlen.';
+            var r = rechnen();
+            if (!r || !(r.menge > 0)) {
+              fGezaehlt.classList.add('fehler');
+              if (fLose) fLose.classList.add('fehler');
+              fehler.textContent = (dezG || dezL ? 'Menge: Zahl mit höchstens 3 Nachkommastellen' : 'Menge: nur ganze Zahlen') + ', zusammen mehr als 0.';
               return false;
             }
             return true;
@@ -901,14 +1580,34 @@
       ]
     }).then(function (ok) {
       if (!ok) return;
+      var r = rechnen();
       var neu = {};
       Object.keys(e).forEach(function (k) { neu[k] = e[k]; });
-      neu.nummer = bereinigen(fNummer.value);
-      neu.stueck = stueckLesen(fStueck.value);
+      neu.nummer = kurz(fNummer.value, 250);
+      neu.gezaehlt = r.gezaehlt;
+      neu.lose = r.lose;
+      neu.menge = r.menge;
       neu.bemerkung = bereinigen(fBem.value);
       neu.geaendert = Date.now();
+      if (neu.nummer.toLowerCase() !== String(e.nummer || '').toLowerCase()) {
+        // Einheiten bleiben, wie gezählt wurde; Kennzeichnung passend zur neuen Nummer
+        var erg = neu.nummer ? nachschlagen(neu.nummer) : { stufe: 'keine', treffer: [] };
+        var exakt = erg.stufe === 'nummer' || erg.stufe === 'bestell' || erg.stufe === 'ean';
+        var passt = exakt ? erg.treffer.filter(function (t) { return t.zaehleinheit === e.zaehleinheit && t.einheit === e.einheit; }) : [];
+        var bevorzugt = passt.filter(function (t) { return t.lieferant === e.lieferant; })[0] || (passt.length === 1 ? passt[0] : null);
+        if (bevorzugt) {
+          neu.nummer = bevorzugt.nummer;
+          neu.kurztext = bevorzugt.kurztext;
+          neu.lieferant = bevorzugt.lieferant;
+          neu.inListe = true;
+          neu.hinweis = 'Nummer nachträglich geändert';
+        } else {
+          neu.inListe = neu.nummer ? exakt : false;
+          neu.hinweis = 'Nummer nachträglich geändert' + (exakt ? ' – Einheit bitte prüfen' : neu.nummer ? '; Nicht in Artikelliste' : '');
+        }
+      }
       return transaktion('eintraege', 'readwrite', function (tx) { tx.objectStore('eintraege').put(neu); }).then(function () {
-        var i = zustand.eintraege.indexOf(e);
+        var i = zustand.eintraege.indexOf(roh);
         if (i >= 0) zustand.eintraege[i] = neu;
         zeigeEintraege();
         meldung('Änderung gespeichert.', { ok: true });
@@ -917,10 +1616,11 @@
   }
 
   function eintragLoeschen(id) {
-    var e = eintragFinden(id);
-    if (!e) return;
+    var roh = eintragFinden(id);
+    if (!roh) return;
+    var e = eintragNormal(roh);
     frage('Eintrag löschen?', [
-      (e.nummer || 'ohne Nummer (Foto)') + ' – ' + e.stueck + ' Stück – ' + e.hersteller,
+      (e.nummer || 'ohne Nummer (Foto)') + ' – ' + mengeText(e) + (e.lieferant ? ' – ' + e.lieferant : ''),
       'Das kann nicht rückgängig gemacht werden.'
     ], 'Ja, löschen', 'knopf-rot').then(function (ja) {
       if (!ja) return;
@@ -933,6 +1633,76 @@
         meldung('Eintrag gelöscht.');
       });
     }).catch(function (err) { fehlerMeldung(speicherFehlerText(err)); });
+  }
+
+  /* ---------- Artikelliste laden (Einstellungen) ---------- */
+  function dateiText(datei) {
+    if (datei.text) return datei.text();
+    return new Promise(function (ok, fehler) {
+      var r = new FileReader();
+      r.onload = function () { ok(String(r.result)); };
+      r.onerror = function () { fehler(r.error || new Error('Lesefehler')); };
+      r.readAsText(datei, 'utf-8');
+    });
+  }
+  function artikellisteGewaehlt() {
+    var eingabe = $('f-artikelliste');
+    var datei = eingabe.files && eingabe.files[0];
+    if (!datei) return;
+    eingabe.value = '';
+    if (datei.size > LISTE_MAX_BYTES) { fehlerMeldung('Die Datei ist zu groß für eine Artikelliste.'); return; }
+    meldung('Artikelliste wird gelesen …', { dauer: 10000 });
+    var neu;
+    dateiText(datei).then(function (text) {
+      var daten;
+      try { daten = JSON.parse(text.replace(/^\uFEFF/, '')); } catch (e) {
+        throw new Error('Die Datei ist keine gültige Artikelliste (kein JSON). Bitte die Datei „artikelliste_….json“ wählen.');
+      }
+      neu = listeAufbauen(daten);
+      neu.dateiname = kurz(datei.name, 120);
+      meldungWeg();
+      var inhalt = [
+        el('p', { class: 'dialog-artikel', text: 'Neu: Stand ' + standText(neu.stand) + ' · ' + tausender(neu.artikel.length) + ' Artikel' }),
+        el('p', { class: 'hinweis', text: 'Datei: ' + neu.dateiname })
+      ];
+      if (liste) inhalt.push('Die bisherige Liste (Stand ' + standText(liste.stand) + ', ' + tausender(liste.artikel.length) + ' Artikel) wird komplett ersetzt. Bereits erfasste Einträge bleiben unverändert.');
+      return dialog({
+        titel: liste ? 'Artikelliste ersetzen?' : 'Artikelliste laden?',
+        inhalt: inhalt,
+        knoepfe: [
+          { text: liste ? 'Ja, ersetzen' : 'Ja, laden', wert: true, klasse: 'knopf-haupt' },
+          { text: 'Abbrechen', wert: false, klasse: 'knopf-neutral' }
+        ]
+      });
+    }).then(function (ja) {
+      if (!ja) return;
+      var gespeichert = { stand: neu.stand, quelle: neu.quelle, dateiname: neu.dateiname, importiert: Date.now(), felder: neu.felder, artikel: neu.zeilen };
+      return transaktion('artikel', 'readwrite', function (tx) {
+        var s = tx.objectStore('artikel');
+        s.clear();
+        s.put(gespeichert, 'liste');
+      }).then(function () {
+        liste = listeIndizieren({ stand: neu.stand, quelle: neu.quelle, dateiname: neu.dateiname, importiert: gespeichert.importiert, artikel: neu.artikel });
+        if (zustand.aktiv && zustand.hersteller.indexOf(zustand.aktiv) < 0 && !liste.lieferanten.some(function (l) { return l.name === zustand.aktiv; })) {
+          zustand.aktiv = '';
+          lieferantSpeichern().catch(function () { /* egal */ });
+        }
+        zeigeListenStand();
+        zeigeLieferanten();
+        zeigeErfassen();
+        meldung('Artikelliste geladen: ' + tausender(liste.artikel.length) + ' Artikel', { ok: true, zusatz: 'Stand ' + standText(liste.stand), dauer: 4000 });
+      }, function (e) { fehlerMeldung(speicherFehlerText(e)); });
+    }).catch(function (e) {
+      fehlerMeldung(e && e.message ? e.message : 'Die Artikelliste konnte nicht gelesen werden.');
+    });
+  }
+  /* gespeicherte Liste beim Start -> Index */
+  function listeAusDb(gespeichert) {
+    if (!gespeichert || !Array.isArray(gespeichert.artikel)) return null;
+    try {
+      var l = listeAufbauen({ format: LISTE_FORMAT, stand: gespeichert.stand, quelle: gespeichert.quelle, felder: gespeichert.felder, artikel: gespeichert.artikel });
+      return listeIndizieren({ stand: l.stand, quelle: l.quelle, dateiname: kurz(gespeichert.dateiname, 120), importiert: gespeichert.importiert || 0, artikel: l.artikel });
+    } catch (e) { return null; }
   }
 
   function allesLoeschen() {
@@ -1002,16 +1772,27 @@
   function fotoDateiname(e) {
     return dateiSicher(e.geraet || zustand.geraet) + '_' + ('0000' + e.id).slice(-Math.max(4, String(e.id).length)) + '.jpg';
   }
+  var CSV_KOPF = ['Datum', 'Uhrzeit', 'Gerät/Mitarbeiter', 'Lieferant', 'Artikelnummer', 'Kurztext', 'Gezählt', 'Zähleinheit',
+    'Inhalt je Zähleinheit', 'Lose', 'Menge', 'Einheit (SmartHandwerk)', 'In Artikelliste (ja/nein)', 'Hinweis', 'Bemerkung', 'Foto-Dateiname'];
   function csvErzeugen(eintraege) {
-    var zeilen = ['Datum;Uhrzeit;Gerät/Mitarbeiter;Hersteller;Artikelnummer;Stückzahl;Bemerkung;Foto-Dateiname'];
-    eintraege.forEach(function (e) {
+    var zeilen = [CSV_KOPF.join(';')];
+    eintraege.forEach(function (roh) {
+      var e = eintragNormal(roh);
       zeilen.push([
         datumText(e.ts),
         zeitText(e.ts, true),
         csvFeld(e.geraet),
-        csvFeld(e.hersteller),
+        csvFeld(e.lieferant || e.hersteller || ''),
         csvNummer(e.nummer),
-        String(e.stueck),
+        csvFeld(e.kurztext || ''),
+        zahlDe(e.gezaehlt),
+        csvFeld(e.zaehleinheit || ''),
+        zahlDe(e.inhalt),
+        e.lose == null ? '' : zahlDe(e.lose),
+        zahlDe(e.menge),
+        csvFeld(e.einheitSh || e.einheit || ''),
+        e.inListe === true ? 'ja' : e.inListe === false ? 'nein' : '',
+        csvFeld(e.hinweis || ''),
         csvFeld(e.bemerkung || ''),
         e.hatFoto ? csvFeld(fotoDateiname(e)) : ''
       ].join(';'));
@@ -1365,7 +2146,7 @@
   }
 
   function kameraSoll() {
-    return zustand.seite === 'erfassen' && !document.hidden && !!zustand.aktiv && !!db && !dialogOffenStart &&
+    return zustand.seite === 'erfassen' && !document.hidden && !!db && !dialogOffenStart &&
       zustand.modus === 'scan' && (zustand.schritt === 'nummer' || zustand.schritt === 'stueck') && !scan.fehler;
   }
   /* Startet/stoppt die Kamera passend zum Zustand (Reiter, Modus, Schritt, Sichtbarkeit) */
@@ -1374,7 +2155,7 @@
     if (soll && !scan.aktiv) kameraStarten();
     else if (!soll && scan.aktiv) kameraStoppen();
     var vorher = scan.erkennen;
-    scan.erkennen = soll && zustand.schritt === 'nummer';
+    scan.erkennen = soll && zustand.schritt === 'nummer' && !dialogOffen && !zustand.sucht;
     if (scan.erkennen && !vorher && scan.sperreWert) sperreSetzen(scan.sperreWert); // Sperrzeit zählt ab jetzt
   }
 
@@ -1518,11 +2299,13 @@
 
   function scanTreffer(wert) {
     var nummer = bereinigen(wert);
-    if (!nummer || zustand.schritt !== 'nummer') return;
+    if (!nummer || zustand.schritt !== 'nummer' || dialogOffen || zustand.sucht) return;
     scan.erkennen = false; // Erkennung pausiert, bis gespeichert oder verworfen wird
     piepen();
     vibrieren(120);
-    nummerGefunden(nummer, nummer);
+    nummerEingegeben(nummer, nummer).then(function (ok) {
+      if (!ok && zustand.schritt === 'nummer') { sperreSetzen(nummer); kameraAbgleichen(); } // abgebrochen: denselben Code nicht sofort wieder
+    }).catch(function () { fehlerMeldung('Die Nummer konnte nicht nachgeschlagen werden.'); });
   }
 
   function lichtUmschalten() {
@@ -1534,13 +2317,15 @@
     }).catch(function () { $('btn-licht').classList.add('versteckt'); });
   }
 
-  /* ---------- Tastatur (Ziffern, Löschen, Enter = Speichern) ---------- */
+  /* ---------- Tastatur (Ziffern, Komma, Tab = Feld wechseln, Löschen, Enter = Speichern) ---------- */
   function tasteGedrueckt(ev) {
     if (dialogOffen || !stueckBearbeitbar()) return;
     if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
     var t = ev.target, tag = t && t.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
     if (/^[0-9]$/.test(ev.key)) { ev.preventDefault(); ziffer(ev.key); }
+    else if (ev.key === ',' || ev.key === '.') { ev.preventDefault(); ziffer(','); }
+    else if (ev.key === 'Tab' && mitLose(zustand.artikel)) { ev.preventDefault(); feldWaehlen(zustand.feld === 'lose' ? 'gezaehlt' : 'lose'); }
     else if (ev.key === 'Backspace' || ev.key === 'Delete') { ev.preventDefault(); zifferWeg(); }
     else if (ev.key === 'Enter') { ev.preventDefault(); speichern(); }
   }
@@ -1563,8 +2348,8 @@
   function eingabeLaeuft() {
     if (!db || dialogOffen || dialogOffenStart) return true;
     if (zustand.speichert || zustand.fotoLaeuft) return true;
-    if (zustand.schritt !== 'nummer' || zustand.nummer || zustand.stueck || zustand.entwurfFoto) return true;
-    if (bereinigen($('f-nummer').value) || bereinigen($('f-beschreibung').value) || bereinigen($('f-hersteller-neu').value)) return true;
+    if (zustand.sucht || zustand.schritt !== 'nummer' || zustand.nummer || zustand.gezaehlt || zustand.entwurfFoto) return true;
+    if (bereinigen($('f-nummer').value) || bereinigen($('f-beschreibung').value) || bereinigen($('f-lieferant-neu').value)) return true;
     if (erfolgRueckgaengig) return true; // „Rückgängig“ ist noch möglich
     return false;
   }
@@ -1585,7 +2370,7 @@
     sitzungSchreiben(UPDATE_RELOAD, String(Date.now()));
     sitzungSchreiben(UPDATE_EINGABE, JSON.stringify({
       nummer: zustand.schritt === 'nummer' ? $('f-nummer').value : '',
-      herstellerNeu: $('f-hersteller-neu').value
+      herstellerNeu: $('f-lieferant-neu').value
     }));
     var sichern = db ? entwurfSchreiben() : Promise.resolve();
     sichern.catch(function () { /* Entwurf ist nur Komfort */ }).then(function () { location.reload(); });
@@ -1651,7 +2436,7 @@
     var e;
     try { e = JSON.parse(roh) || {}; } catch (x) { return; }
     if (typeof e.nummer === 'string' && e.nummer && zustand.schritt === 'nummer') $('f-nummer').value = e.nummer.slice(0, 250);
-    if (typeof e.herstellerNeu === 'string' && e.herstellerNeu) $('f-hersteller-neu').value = e.herstellerNeu.slice(0, 60);
+    if (typeof e.herstellerNeu === 'string' && e.herstellerNeu) $('f-lieferant-neu').value = e.herstellerNeu.slice(0, 60);
   }
 
   /* Zustand der Offline-Funktion unter „Einstellungen“ anzeigen */
@@ -1706,7 +2491,7 @@
      Die Hülle ruft window.inventurZurueck() auf. Antwort 'erledigt' = in der App behandelt,
      'minimieren' = App in den Hintergrund legen (nie beenden). */
   function eingabeAngefangen() {
-    return zustand.speichert || zustand.fotoLaeuft || zustand.schritt === 'stueck' || zustand.schritt === 'foto' ||
+    return zustand.speichert || zustand.fotoLaeuft || zustand.sucht || zustand.schritt === 'stueck' || zustand.schritt === 'foto' ||
       !!bereinigen($('f-nummer').value);
   }
   function androidZurueck() {
@@ -1742,8 +2527,7 @@
     Array.prototype.forEach.call(document.querySelectorAll('.reiter-knopf'), function (b) {
       b.addEventListener('click', function () { zeigeSeite(b.getAttribute('data-seite')); });
     });
-    $('hersteller-anzeige').addEventListener('click', function () { zeigeSeite('hersteller'); });
-    $('btn-hersteller-waehlen').addEventListener('click', function () { zeigeSeite('hersteller'); });
+    $('lieferant-anzeige').addEventListener('click', function () { zeigeSeite('lieferant'); });
 
     $('btn-modus-scan').addEventListener('click', function () { modusSetzen('scan'); });
     $('btn-modus-hand').addEventListener('click', function () { modusSetzen('hand'); });
@@ -1760,7 +2544,7 @@
     document.addEventListener('pointerdown', tonFreischalten, true);
     document.addEventListener('keydown', tonFreischalten, true);
 
-    $('f-nummer').addEventListener('input', function () { this.classList.remove('fehler'); });
+    $('f-nummer').addEventListener('input', function () { this.classList.remove('fehler'); vorschlaegeAktualisieren(); });
     $('f-nummer').addEventListener('keydown', function (ev) { if (ev.key === 'Enter') { ev.preventDefault(); handWeiter(); } });
     $('btn-weiter').addEventListener('click', handWeiter);
     $('nummer-anzeige').addEventListener('click', nummerKorrigieren);
@@ -1772,6 +2556,10 @@
       b.addEventListener('click', function () { ziffer(b.getAttribute('data-ziffer')); });
     });
     $('btn-ziffer-weg').addEventListener('click', zifferWeg);
+    $('btn-komma').addEventListener('click', function () { ziffer(','); });
+    $('feld-gezaehlt').addEventListener('click', function () { feldWaehlen('gezaehlt'); });
+    $('feld-lose').addEventListener('click', function () { feldWaehlen('lose'); });
+    $('zaehl-banner').addEventListener('click', einheitAendern);
     $('btn-speichern').addEventListener('click', speichern);
     document.addEventListener('keydown', tasteGedrueckt);
 
@@ -1783,15 +2571,17 @@
     $('f-beschreibung').addEventListener('input', entwurfMerken);
     $('f-beschreibung').addEventListener('keydown', function (ev) { if (ev.key === 'Enter') { ev.preventDefault(); this.blur(); } });
 
-    $('btn-hersteller-neu').addEventListener('click', herstellerHinzufuegen);
-    $('f-hersteller-neu').addEventListener('keydown', function (ev) { if (ev.key === 'Enter') { ev.preventDefault(); herstellerHinzufuegen(); } });
-    $('f-hersteller-neu').addEventListener('input', function () { this.classList.remove('fehler'); });
+    $('btn-lieferant-neu').addEventListener('click', lieferantHinzufuegen);
+    $('f-lieferant-neu').addEventListener('keydown', function (ev) { if (ev.key === 'Enter') { ev.preventDefault(); lieferantHinzufuegen(); } });
+    $('f-lieferant-neu').addEventListener('input', function () { this.classList.remove('fehler'); });
 
     $('btn-export').addEventListener('click', exportieren);
     $('btn-geraet').addEventListener('click', function () {
       geraetAbfragen(false).catch(function (e) { fehlerMeldung(speicherFehlerText(e)); });
     });
     $('btn-alles-loeschen').addEventListener('click', allesLoeschen);
+    $('btn-artikelliste').addEventListener('click', function () { $('f-artikelliste').value = ''; $('f-artikelliste').click(); });
+    $('f-artikelliste').addEventListener('change', artikellisteGewaehlt);
 
     $('meldung').addEventListener('click', meldungWeg);
     $('update-balken').addEventListener('click', updateLaden);
@@ -1807,7 +2597,7 @@
   }
 
   function laden() {
-    return transaktion(['eintraege', 'einstellungen'], 'readonly', function (tx) {
+    return transaktion(['eintraege', 'einstellungen', 'artikel'], 'readonly', function (tx) {
       var erg = {};
       var s = tx.objectStore('einstellungen');
       ['geraet', 'hersteller', 'aktiv', 'letzterExport', 'entwurf', 'entwurfFoto', 'modus'].forEach(function (k) {
@@ -1816,6 +2606,8 @@
       });
       var re = tx.objectStore('eintraege').getAll();
       re.onsuccess = function () { erg.eintraege = re.result || []; };
+      var ra = tx.objectStore('artikel').get('liste');
+      ra.onsuccess = function () { erg.liste = ra.result; };
       return erg;
     });
   }
@@ -1831,29 +2623,33 @@
       db = d;
       return laden();
     }).then(function (erg) {
+      liste = listeAusDb(erg.liste);
       zustand.geraet = erg.geraet || '';
       zustand.eintraege = erg.eintraege;
       zustand.letzterExport = erg.letzterExport || 0;
       zustand.modus = erg.modus === 'hand' ? 'hand' : 'scan';
       var ersterStart = !Array.isArray(erg.hersteller);
       zustand.hersteller = ersterStart ? STANDARD_HERSTELLER.slice() : erg.hersteller;
-      zustand.aktiv = zustand.hersteller.indexOf(erg.aktiv) >= 0 ? erg.aktiv : '';
+      var aktiv = typeof erg.aktiv === 'string' ? erg.aktiv : '';
+      zustand.aktiv = zustand.hersteller.indexOf(aktiv) >= 0 || (liste && liste.lieferanten.some(function (l) { return l.name === aktiv; })) ? aktiv : '';
       entwurfUebernehmen(erg.entwurf, erg.entwurfFoto);
       updateEingabeZurueck();
 
       dialogOffenStart = !zustand.geraet;
       zeigeKopf();
       zeigeEintraege();
-      zeigeHersteller(); // zeigt auch „Erfassen“ an und startet ggf. die Kamera
+      zeigeListenStand();
+      zeigeLieferanten();
+      zeigeErfassen(); // startet ggf. die Kamera
       bereitMelden(); // ab hier kann ein Update entscheiden, ob neu geladen werden darf
 
-      var weiter = ersterStart ? herstellerSpeichern() : Promise.resolve();
+      var weiter = ersterStart ? lieferantSpeichern() : Promise.resolve();
       return weiter.then(function () {
         if (!zustand.geraet) return geraetAbfragen(true);
       }).then(function () {
         dialogOffenStart = false;
         zeigeErfassen();
-        if (zustand.modus === 'hand' && zustand.schritt === 'nummer' && zustand.aktiv) fokusNummer();
+        if (zustand.modus === 'hand' && zustand.schritt === 'nummer') fokusNummer();
       });
     }).catch(function () {
       bereitMelden();

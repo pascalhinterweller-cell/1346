@@ -17,3 +17,8 @@ passwort.txt
 keystore.properties
 # Node (falls je verwendet)
 node_modules/
+# Firmendaten: erzeugte Artikellisten und Berichte nie einchecken
+artikelliste_*.json
+pruefbericht_*.md
+entfernte_artikel_*.csv
+*.xlsx
