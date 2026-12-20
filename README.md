@@ -68,14 +68,19 @@ wegwischen) und mit Internet neu öffnen.
      Artikelnummer, die Bestellnummer oder die EAN.
 4. Darunter steht groß, **worin gezählt wird**, z. B. „Zählen in: STAB (je 6 m)“ (gelb = Verpackung,
    nicht Stück!). Menge auf dem Ziffernblock eintippen, die App rechnet live um („= 24 m“).
-   Angebrochene Packungen/Reststäbe ins Feld **„+ lose“** (in der SmartHandwerk-Einheit).
-   Komma gibt es nur bei Metern. → **Speichern** → sofort bereit für den nächsten Artikel.
+   Angebrochene Packungen/Reststäbe ins Feld **„+ lose“** (in der SmartHandwerk-Einheit, z. B.
+   4 Stab + 1,5 m = 25,5 m). Bei Pack-Artikeln mit bekannter Stückzahl („Zählen in: PACK (je 100
+   Stück)“) kommen volle Packs ins Feld „Gezählt“ und einzelne Teile als **Stück** ins Feld
+   „+ lose“: 3 Pack + 40 Stück = 3,4 Pack (340 Stück). Lose Stück müssen weniger als ein volles
+   Pack sein, sonst lehnt die App freundlich ab (kein stilles Umrechnen – ein Tippfehler wie 400
+   statt 40 wären sonst 4 Pack mehr). Komma gibt es nur bei Metern. Die Einheit PAA zeigt die App
+   als **Paar** an (im Export bleibt „PAA“). → **Speichern** → sofort bereit für den nächsten Artikel.
 5. Sonderfälle:
    - **Nummer mehrfach** (bei verschiedenen Lieferanten): Auswahl mit Lieferant und Kurztext.
    - **Ähnliche Nummer** (z. B. mit Bindestrich getippt): „Meinten Sie …?“ – bestätigen oder
      als unbekannt erfassen.
    - **Nicht in Artikelliste:** deutliche Warnung, dann die Einheit wählen (Stück, Pack, VE, m,
-     Stab, Rolle, Set). Der Eintrag wird markiert.
+     Stab, Rolle, Set, Paar). Der Eintrag wird markiert.
 6. Keine Nummer am Teil? **„Ohne Nummer – mit Foto“**: Foto machen, Beschreibung (freiwillig),
    Einheit (Standard Stück, antippen zum Ändern), Menge, **Speichern**.
 7. Nach dem Speichern zeigt ein grüner Balken z. B. „✓ 4711 · 4 Stab = 24 m“ mit **Rückgängig**.
@@ -111,8 +116,15 @@ So rechnet die App (aus „Mengeneinheit“, „Verpackungseinheit“, „Menge 
 
 - Weicht die Verpackung ab und ist der Inhalt größer als 1 (z. B. m / Stab / 6), wird in der
   Verpackung gezählt: 4 Stab à 6 m = 24 m; 3 Pack à 100 = 300 Stück.
+- **Meterware im Gebinde** (Einheit m, Verpackung m oder Stück, Inhalt größer als 1): bis 7,5 m
+  wird als **Stab**, ab 20 m als **Rolle** gezählt (z. B. m / m / 6 → Stab je 6 m; m / Stück / 100
+  → Rolle je 100 m). Dazwischen wird nicht geraten: in m zählen, mit Hinweis.
+- **Pack mit bekannter Stückzahl** (Einheit Pack und Verpackung Pack je N, oder Kurztext
+  „1 Pack = N Stück“): volle Packs + lose Stück, die App rechnet in Pack um (3 Pack + 40 Stück bei
+  100 je Pack = 3,4 Pack, auf 3 Nachkommastellen gerundet). Widersprechen sich Verpackung und
+  Kurztext, werden nur volle Packs gezählt, mit Hinweis. Ohne bekannte Stückzahl: volle Packs.
 - Sonst wird direkt in der SmartHandwerk-Einheit gezählt.
-- Unplausibles (Inhalt 0, Inhalt 1 bei abweichender Verpackung, Pack mit Inhalt 100 usw.) wird
+- Unplausibles (Inhalt 0, Inhalt 1 bei abweichender Verpackung, Meter je 10 m usw.) wird
   nicht geraten: dann wird in der SmartHandwerk-Einheit gezählt, und der Artikel bekommt einen
   Hinweis (steht im Prüfbericht, in der App und im Export). Fehlt die Einheit, wählt der Zähler sie.
 - PAK/Pack → Pack, lfdm → m, Stk. → Stück. Entfernt werden Einheiten Std./km sowie erkennbare
@@ -123,10 +135,23 @@ So rechnet die App (aus „Mengeneinheit“, „Verpackungseinheit“, „Menge 
 **Liste → Exportieren** erzeugt `inventur_<Gerät>_<Datum>.zip` mit einer CSV-Datei und dem Ordner
 `fotos/`. Spalten:
 
-`Datum;Uhrzeit;Gerät/Mitarbeiter;Lieferant;Artikelnummer;Kurztext;Gezählt;Zähleinheit;Inhalt je Zähleinheit;Lose;Menge;Einheit (SmartHandwerk);In Artikelliste (ja/nein);Hinweis;Bemerkung;Foto-Dateiname`
+`Datum;Uhrzeit;Gerät/Mitarbeiter;Lieferant;Artikelnummer;Kurztext;Gezählt;Zähleinheit;Inhalt je Zähleinheit;Lose;Lose-Einheit;Menge;Einheit (SmartHandwerk);In Artikelliste (ja/nein);Hinweis;Bemerkung;Foto-Dateiname`
 
 **Menge** ist die umgerechnete Menge in der SmartHandwerk-Einheit (z. B. 4 Stab à 6 m + 1,5 m lose
-= 25,5 m). Zahlen mit deutschem Komma. Einträge aus v7 und älter: Menge = Stückzahl, Spalte
+= 25,5 m). **Inhalt je Zähleinheit** und **Lose** stehen immer in der **Lose-Einheit**:
+
+| Gezählt | Zähleinheit | Inhalt je Zähleinheit | Lose | Lose-Einheit | Menge | Einheit (SmartHandwerk) |
+|---:|---|---:|---:|---|---:|---|
+| 4 | Stab | 6 | 1,5 | m | 25,5 | m |
+| 3 | Pack | 100 | 40 | Stück | 3,4 | Pack |
+| 12 | Stück | 1 | | Stück | 12 | Stück |
+
+Also: Gezählt × Inhalt + Lose = Menge in der Lose-Einheit (3 × 100 + 40 = 340 Stück = 3,4 Pack).
+Die Lose-Einheit ist nur bei Pack-Artikeln mit Stückzahl „Stück“ (bzw. „PAA“), sonst die
+SmartHandwerk-Einheit. Die Spalte „Lose-Einheit“ gibt es ab dieser Version; wer die CSV
+weiterverarbeitet, liest die Spalten am besten über die Kopfzeile.
+
+Zahlen mit deutschem Komma. Einträge aus v7 und älter: Menge = Stückzahl, Spalte
 „In Artikelliste“ leer. Die CSV öffnet sich per Doppelklick in Excel. Die Artikelnummer steht
 dort als `="00123"`, damit führende Nullen und lange Nummern erhalten bleiben.
 

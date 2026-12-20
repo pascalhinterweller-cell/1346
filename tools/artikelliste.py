@@ -44,8 +44,11 @@ SPALTEN = {
 PFLICHT = ('lieferant', 'nummer', 'kurztext', 'einheit')
 
 # Reihenfolge der Felder je Artikel in der Importdatei (die App liest sie über „felder“)
+# loseeinheit/loseinhalt: nur bei Pack mit bekannter Stückzahl („3 Pack + 40 Stück lose“):
+# loseinhalt = Anzahl Lose-Einheiten (Stück bzw. PAA) je Pack. Ältere App-Stände ignorieren die Felder.
 FELDER = ['nummer', 'kurztext', 'lieferant', 'lieferantNr', 'einheit', 'einheitOriginal', 've', 'veOriginal',
-          'inhalt', 'bestellnummer', 'ean', 'warengruppe', 'zaehleinheit', 'zaehlinhalt', 'hinweis']
+          'inhalt', 'bestellnummer', 'ean', 'warengruppe', 'zaehleinheit', 'zaehlinhalt', 'loseeinheit', 'loseinhalt',
+          'hinweis']
 
 # Einheiten normalisieren (Original bleibt in einheitOriginal/veOriginal erhalten)
 EINHEIT_NORMAL = {
@@ -61,6 +64,11 @@ MASS = {'m', 'm²'}                       # Maßeinheiten (Komma erlaubt)
 BASIS = {'Stück', 'm', 'm²', 'PAA'}       # in diesen Einheiten darf auf eine Verpackung umgerechnet werden
 GEBINDE = {'Pack', 'VE', 'Stab', 'Rolle', 'Set', 'Karton', 'Stück'}  # mögliche Lagerverpackungen
 NUR_FUER_MASS = {'Stück', 'Stab', 'Rolle'}  # z. B. „Stab je 6 m“ – aber nicht „Stab je 6 Stück“
+# Meterware mit Gebinde (Einheit m, Verpackung m oder Stück, Inhalt > 1): bis 7,5 m Stab, ab 20 m Rolle
+STAB_BIS_M = 7.5
+ROLLE_AB_M = 20.0
+# Einheit, in der bei Pack mit bekannter Stückzahl lose gezählt wird (aus dem Kurztext)
+LOSE_AUS_TEXT = {'stück': 'Stück', 'stk': 'Stück', 'stk.': 'Stück', 'paar': 'PAA'}
 
 # Dienstleistungen / Platzhalter (bewusst eng gefasst: im Zweifel bleibt der Artikel drin)
 DIENST_EINHEITEN = {'std.', 'std', 'km'}
@@ -210,7 +218,9 @@ def dienstleistung(e_roh, kurztext):
 
 
 def zaehlregel(e_roh, ve_roh, inhalt_roh, kurztext):
-    """Liefert (einheit, ve, inhalt, zaehleinheit, zaehlinhalt, hinweise[])."""
+    """Liefert (einheit, ve, inhalt, zaehleinheit, zaehlinhalt, loseeinheit, loseinhalt, hinweise[]).
+
+    loseeinheit/loseinhalt sind nur bei Pack mit bekannter Stückzahl gesetzt (sonst '' / None)."""
     hinweise = []
     e_text, ve_text = text(e_roh), text(ve_roh)
     e = einheit_normal(e_roh)
@@ -230,13 +240,27 @@ def zaehlregel(e_roh, ve_roh, inhalt_roh, kurztext):
     i = zahl(inhalt_roh)
 
     z, zi = e, 1.0
+    n_ve = None  # Stück je Pack laut Verpackung „Pack“
     if not e:
-        return e, v, i, '', 1.0, hinweise
+        return e, v, i, '', 1.0, '', None, hinweise
     if i is None:
         hinweise.append('Inhalt je VE „%s“ nicht lesbar' % text(inhalt_roh))
     elif not v:
         if i != 1:
             hinweise.append('Inhalt %s ohne Verpackungseinheit – in %s zählen' % (zahl_text(i), e))
+    elif e == 'm' and v in ('m', 'Stück') and i > 1:
+        # Meterware im Gebinde: Stab bzw. Rolle zählen, die App rechnet in m um
+        if i <= STAB_BIS_M:
+            z, zi = 'Stab', i
+        elif i >= ROLLE_AB_M:
+            z, zi = 'Rolle', i
+        else:
+            hinweise.append('Meterware je %s m: weder Stab (bis 7,5 m) noch Rolle (ab 20 m) – in m zählen' % zahl_text(i))
+    elif e == 'Pack' and v == 'Pack' and i > 1:
+        if i == int(i):
+            n_ve = int(i)
+        else:
+            hinweise.append('Pack mit Inhalt %s ist keine ganze Stückzahl – volle Packs zählen' % zahl_text(i))
     elif v == e:
         if i != 1:
             hinweise.append('Verpackung = Mengeneinheit (%s), aber Inhalt %s – unklar, in %s zählen' % (e, zahl_text(i), e))
@@ -255,16 +279,27 @@ def zaehlregel(e_roh, ve_roh, inhalt_roh, kurztext):
     else:
         z, zi = v, i
 
+    le, lj = '', None
     m = PACK_IM_TEXT.search(kurztext)
-    if m:
-        n = int(m.group(1))
-        if z != e and e == 'Stück' and zi != n:
-            hinweise.append('Kurztext nennt 1 Pack = %d, Inhalt je VE ist %s – bitte prüfen' % (n, zahl_text(zi)))
-        elif z == e and e == 'Stück' and n > 1:
-            hinweise.append('Kurztext nennt 1 Pack = %d %s – gezählt wird in Stück' % (n, m.group(2)))
-        elif z == e and e == 'Pack' and n > 1:
-            hinweise.append('laut Kurztext 1 Pack = %d %s – gezählt werden Packungen' % (n, m.group(2)))
-    return e, v, i, z, zi, hinweise
+    n_text = int(m.group(1)) if m else None
+    e_text = LOSE_AUS_TEXT.get(m.group(2).lower()) if m else None
+    if e == 'Pack' and z == e:
+        # Pack mit bekannter Stückzahl: volle Packs + lose Stück, die App rechnet in Pack um
+        if n_ve and n_text and n_text > 1 and n_text != n_ve:
+            hinweise.append('Widerspruch: Kurztext nennt 1 Pack = %d %s, Verpackung Pack je %d – nur volle Packs zählen'
+                            % (n_text, m.group(2), n_ve))
+        elif n_text and n_text > 1 and not e_text:
+            hinweise.append('laut Kurztext 1 Pack = %d %s – gezählt werden volle Packungen' % (n_text, m.group(2)))
+        elif n_text and n_text > 1:
+            le, lj = e_text, n_text
+        elif n_ve:
+            le, lj = 'Stück', n_ve
+    elif m:
+        if z != e and e == 'Stück' and zi != n_text:
+            hinweise.append('Kurztext nennt 1 Pack = %d, Inhalt je VE ist %s – bitte prüfen' % (n_text, zahl_text(zi)))
+        elif z == e and e == 'Stück' and n_text > 1:
+            hinweise.append('Kurztext nennt 1 Pack = %d %s – gezählt wird in Stück' % (n_text, m.group(2)))
+    return e, v, i, z, zi, le, lj, hinweise
 
 
 # ---------------------------------------------------------------- Umwandeln
@@ -296,7 +331,7 @@ def umwandeln(zeilen):
             entfernt.append({'nummer': nummer, 'lieferant': text(feld(z, 'lieferant')), 'kurztext': kurztext,
                              'einheit': text(feld(z, 'einheit')), 'grund': grund, 'zeile': nr})
             continue
-        e, v, i, ze, zi, hinweise = zaehlregel(feld(z, 'einheit'), feld(z, 've'), feld(z, 'inhalt'), kurztext)
+        e, v, i, ze, zi, le, lj, hinweise = zaehlregel(feld(z, 'einheit'), feld(z, 've'), feld(z, 'inhalt'), kurztext)
         a = {
             'nummer': nummer,
             'kurztext': kurztext,
@@ -312,6 +347,8 @@ def umwandeln(zeilen):
             'warengruppe': text(feld(z, 'warengruppe')),
             'zaehleinheit': ze,
             'zaehlinhalt': zi,
+            'loseeinheit': le,
+            'loseinhalt': lj,
             'hinweis': '; '.join(hinweise),
             '_zeile': nr,
         }
@@ -332,7 +369,7 @@ def json_schreiben(pfad, artikel, stand, quelle):
     }
     # Zahlen ohne überflüssige Nachkommastellen
     for zeile in daten['artikel']:
-        for k in (FELDER.index('inhalt'), FELDER.index('zaehlinhalt')):
+        for k in (FELDER.index('inhalt'), FELDER.index('zaehlinhalt'), FELDER.index('loseinhalt')):
             if isinstance(zeile[k], float) and zeile[k].is_integer():
                 zeile[k] = int(zeile[k])
     with open(pfad, 'w', encoding='utf-8', newline='\n') as f:
@@ -383,6 +420,7 @@ def bericht_schreiben(pfad, artikel, entfernt, leer, stand, quelle, gesamt):
     if leer:
         L.append('| übersprungen (ohne Nummer) | %d |' % leer)
     L.append('| davon in Lagerverpackung gezählt (App rechnet um) | %d |' % len(ve_zaehlung))
+    L.append('| davon Pack + lose Stück (App rechnet in Pack um) | %d |' % sum(1 for a in artikel if a['loseeinheit']))
     L.append('| mit Hinweis (bitte prüfen) | %d |' % len(mit_hinweis))
     L.append('| ohne Einheit (wird beim Zählen gewählt) | %d |' % sum(1 for a in artikel if not a['zaehleinheit']))
     L.append('| mit Bestellnummer | %d |' % sum(1 for a in artikel if a['bestellnummer']))
@@ -393,14 +431,21 @@ def bericht_schreiben(pfad, artikel, entfernt, leer, stand, quelle, gesamt):
 
     L.append('## Zähleinheiten (so wird in der App gezählt)')
     L.append('')
+    L.append('Meterware im Gebinde (Einheit m, Verpackung m oder Stück, Inhalt > 1) wird bis 7,5 m als Stab, ab 20 m als '
+             'Rolle gezählt; dazwischen in m mit Hinweis. Pack mit bekannter Stückzahl (Verpackung Pack je N oder Kurztext '
+             '„1 Pack = N Stück“) wird als volle Packs + lose Stück gezählt; widersprechen sich beide Angaben, nur volle Packs.')
+    L.append('')
     L.append('| Zählen in | Umrechnung | Artikel |')
     L.append('|---|---|---:|')
     zv = Counter()
     for a in artikel:
         if not a['zaehleinheit']:
             zv[('(Einheit wählen)', '')] += 1
+        elif a['loseeinheit']:
+            le = 'Paar' if a['loseeinheit'] == 'PAA' else a['loseeinheit']
+            zv[(a['zaehleinheit'], '+ lose %s (1 %s = %d %s)' % (le, a['einheit'], a['loseinhalt'], le))] += 1
         elif a['zaehleinheit'] == a['einheit']:
-            zv[(a['zaehleinheit'], '')] += 1
+            zv[(a['zaehleinheit'] + (' (Paar)' if a['zaehleinheit'] == 'PAA' else ''), '')] += 1
         else:
             zv[(a['zaehleinheit'], 'je %s %s' % (zahl_text(a['zaehlinhalt']), a['einheit']))] += 1
     for (z, u), n in sorted(zv.items(), key=lambda x: (-x[1], x[0])):

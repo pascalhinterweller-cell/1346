@@ -16,7 +16,9 @@
   var VORSCHAU_KANTE = 160;
   var GANZ_STELLEN = 6;    // Stellen vor dem Komma
   var KOMMA_STELLEN = 3;   // Stellen nach dem Komma (nur Maßeinheiten)
-  var EINHEITEN_WAHL = ['Stück', 'Pack', 'VE', 'm', 'Stab', 'Rolle', 'Set'];
+  var EINHEITEN_WAHL = ['Stück', 'Pack', 'VE', 'm', 'Stab', 'Rolle', 'Set', 'PAA'];
+  /* Einheiten für „+ lose“ bei Pack mit bekannter Stückzahl (Artikelliste: loseeinheit/loseinhalt) */
+  var LOSE_EINHEITEN = ['Stück', 'PAA'];
   var DEZIMAL_EINHEITEN = ['m', 'm²', 'lfdm', 'km'];
   var LISTE_FORMAT = 'inventur-artikelliste';
   var LISTE_MAX_BYTES = 30 * 1024 * 1024;
@@ -138,7 +140,9 @@
     if (!muster.test(t)) return NaN;
     return parseFloat(t.replace(',', '.'));
   }
-  function grossEinheit(e) { return String(e || '').toUpperCase(); }
+  /* Anzeige-Name einer Einheit (gespeichert/exportiert wird immer der Originalname, z. B. „PAA“) */
+  function anz(e) { return e === 'PAA' ? 'Paar' : String(e || ''); }
+  function grossEinheit(e) { return anz(e).toUpperCase(); }
 
   /* ---------- Meldungen (Balken oben) ---------- */
   var meldungTimer = null;
@@ -356,6 +360,8 @@
       warengruppe: f('warengruppe', 80),
       zaehleinheit: f('zaehleinheit', 12),
       zaehlinhalt: idx.zaehlinhalt == null ? 1 : zahlFeld(zeile[idx.zaehlinhalt]),
+      loseEinheit: f('loseeinheit', 12),
+      loseInhalt: idx.loseinhalt == null ? NaN : zahlFeld(zeile[idx.loseinhalt]),
       hinweis: f('hinweis', 400),
       inListe: true
     };
@@ -377,6 +383,15 @@
       a.hinweis = (a.hinweis ? a.hinweis + '; ' : '') + 'Umrechnung unlesbar – in ' + a.einheit + ' zählen';
     } else {
       a.zaehlinhalt = runden(a.zaehlinhalt);
+    }
+    // „+ lose Stück“ nur bei Zählen in der SmartHandwerk-Einheit (Pack) mit ganzer Stückzahl je Pack
+    var lj = a.loseInhalt;
+    if (a.loseEinheit && a.zaehleinheit && a.zaehleinheit === a.einheit && a.loseEinheit !== a.einheit &&
+        LOSE_EINHEITEN.indexOf(a.loseEinheit) >= 0 && lj >= 2 && lj <= 1e6 && Math.floor(lj) === lj) {
+      a.loseInhalt = lj;
+    } else {
+      a.loseEinheit = '';
+      a.loseInhalt = 1;
     }
     return a;
   }
@@ -500,6 +515,7 @@
       einheit: a.einheit, einheitOriginal: a.einheitOriginal || '', ve: a.ve || '',
       bestellnummer: a.bestellnummer || '', ean: a.ean || '',
       zaehleinheit: a.zaehleinheit, zaehlinhalt: a.zaehlinhalt, hinweis: a.hinweis || '',
+      loseEinheit: a.loseEinheit || '', loseInhalt: a.loseEinheit ? a.loseInhalt : 1,
       inListe: !!a.inListe, foto: !!a.foto, waehlbar: !!a.waehlbar, einheitGewaehlt: !!a.einheitGewaehlt,
       eingabe: a.eingabe || '', ueber: a.ueber || ''
     };
@@ -511,7 +527,7 @@
     return {
       nummer: nummer, kurztext: '', lieferant: zustand.aktiv, lieferantNr: '',
       einheit: einheit, einheitOriginal: '', ve: '', bestellnummer: '', ean: '',
-      zaehleinheit: einheit, zaehlinhalt: 1, hinweis: '',
+      zaehleinheit: einheit, zaehlinhalt: 1, hinweis: '', loseEinheit: '', loseInhalt: 1,
       inListe: false, foto: !!foto, waehlbar: true, einheitGewaehlt: false, eingabe: nummer, ueber: ''
     };
   }
@@ -523,25 +539,50 @@
       lieferantNr: kurz(roh.lieferantNr, 10), einheit: kurz(roh.einheit, 12), einheitOriginal: kurz(roh.einheitOriginal, 12),
       ve: kurz(roh.ve, 12), bestellnummer: kurz(roh.bestellnummer, 250), ean: kurz(roh.ean, 64),
       zaehleinheit: kurz(roh.zaehleinheit, 12), zaehlinhalt: zahlFeld(roh.zaehlinhalt), hinweis: kurz(roh.hinweis, 400),
+      loseEinheit: kurz(roh.loseEinheit, 12), loseInhalt: zahlFeld(roh.loseInhalt),
       inListe: !!roh.inListe, foto: !!roh.foto, waehlbar: !!roh.waehlbar, einheitGewaehlt: !!roh.einheitGewaehlt,
       eingabe: kurz(roh.eingabe, 250), ueber: kurz(roh.ueber, 12)
     });
     return artikelPruefen(a);
   }
-  function mitLose(a) { return !!(a && a.zaehleinheit && a.zaehleinheit !== a.einheit); }
+  /* „+ lose“ gibt es bei Zählen in Verpackung (Stab je 6 m: lose in m) und bei Pack mit bekannter
+     Stückzahl (Pack je 100 Stück: lose in Stück, umgerechnet in Pack). Gilt für Artikel und Einträge. */
+  function packLose(a) { return !!(a && a.loseEinheit && a.loseInhalt > 1 && a.zaehleinheit === a.einheit); }
+  function mitLose(a) { return !!(a && a.zaehleinheit && (a.zaehleinheit !== a.einheit || packLose(a))); }
+  function loseEinheitVon(a) { return packLose(a) ? a.loseEinheit : a.einheit; }
+  function loseTeiler(a) { return packLose(a) ? a.loseInhalt : 1; }
+  /* „(je 6 m)“ bzw. „(je 100 Stück)“; inhalt = Inhalt der Zähleinheit in der SmartHandwerk-Einheit */
+  function jeText(a, inhalt) {
+    return packLose(a) ? '(je ' + zahlDe(a.loseInhalt) + ' ' + anz(a.loseEinheit) + ')' : '(je ' + zahlDe(inhalt) + ' ' + anz(a.einheit) + ')';
+  }
+  /* Menge aus gezählt + lose; zuViel: lose Stück reichen für ein ganzes Pack */
+  function mengeAus(a, inhalt, g, l) {
+    var t = loseTeiler(a);
+    return { gezaehlt: g, lose: mitLose(a) ? l : null, menge: runden(g * inhalt + l / t), zuViel: t > 1 && l >= t };
+  }
   function feldEinheit(feld) {
     var a = zustand.artikel;
     if (!a) return '';
-    return feld === 'lose' ? a.einheit : a.zaehleinheit;
+    return feld === 'lose' ? loseEinheitVon(a) : a.zaehleinheit;
   }
-  /* Ergebnis der Eingabe: { gezaehlt, lose, menge } oder null bei ungültiger Eingabe */
+  /* Ergebnis der Eingabe: { gezaehlt, lose, menge, zuViel } oder null bei ungültiger Eingabe */
   function mengeBerechnen() {
     var a = zustand.artikel;
     if (!a || !a.zaehleinheit) return null;
     var g = zahlLesen(zustand.gezaehlt, dezimalErlaubt(a.zaehleinheit));
-    var l = mitLose(a) ? zahlLesen(zustand.lose, dezimalErlaubt(a.einheit)) : 0;
+    var l = mitLose(a) ? zahlLesen(zustand.lose, dezimalErlaubt(loseEinheitVon(a))) : 0;
     if (isNaN(g) || isNaN(l)) return null;
-    return { gezaehlt: g, lose: mitLose(a) ? l : null, menge: runden(g * a.zaehlinhalt + l) };
+    return mengeAus(a, a.zaehlinhalt, g, l);
+  }
+  /* „340 Stück“ bei 3 Pack je 100 + 40 lose */
+  function loseGesamtText(a, m) { return zahlDe(m.gezaehlt * a.loseInhalt + m.lose) + ' ' + anz(a.loseEinheit); }
+  /* „= 3,4 Pack (340 Stück)“ bzw. „= 25,5 m“ */
+  function ergebnisText(a, m) {
+    return '= ' + zahlDe(m.menge) + ' ' + anz(a.einheit) + (packLose(a) ? ' (' + loseGesamtText(a, m) + ')' : '');
+  }
+  function zuVielText(a) {
+    return 'Lose höchstens ' + (a.loseInhalt - 1) + ' ' + anz(a.loseEinheit) + ' – ' + a.loseInhalt + ' ' + anz(a.loseEinheit) +
+      ' sind 1 volles ' + anz(a.einheit) + ', bitte bei „' + anz(a.zaehleinheit) + '“ mitzählen.';
   }
 
   /* ---------- Reiter ---------- */
@@ -631,13 +672,14 @@
     return eintragMigrieren(k) || e;
   }
   function mengeText(e) {
-    return zahlDe(e.menge) + ' ' + (e.einheit || '');
+    return zahlDe(e.menge) + ' ' + anz(e.einheit);
   }
   function zaehlText(e) {
-    // „4 Stab à 6 m + 1,5 m lose“ – nur wenn in einer Verpackung gezählt wurde
-    if (!e.zaehleinheit || e.zaehleinheit === e.einheit) return '';
-    var t = zahlDe(e.gezaehlt) + ' ' + e.zaehleinheit + ' à ' + zahlDe(e.inhalt) + ' ' + e.einheit;
-    if (e.lose) t += ' + ' + zahlDe(e.lose) + ' ' + e.einheit + ' lose';
+    // „4 Stab à 6 m + 1,5 m lose“ bzw. „3 Pack à 100 Stück + 40 Stück lose“ – nur mit Umrechnung
+    if (!mitLose(e)) return '';
+    var t = zahlDe(e.gezaehlt) + ' ' + anz(e.zaehleinheit) + ' à ' +
+      (packLose(e) ? zahlDe(e.loseInhalt) + ' ' + anz(e.loseEinheit) : zahlDe(e.inhalt) + ' ' + anz(e.einheit));
+    if (e.lose) t += ' + ' + zahlDe(e.lose) + ' ' + anz(loseEinheitVon(e)) + ' lose';
     return t;
   }
 
@@ -664,7 +706,7 @@
       bild,
       mitte,
       el('div', { class: 'karte-rechts' },
-        el('div', { class: 'karte-stueck' }, zahlDe(e.menge), el('small', { text: ' ' + (e.einheit || '') })),
+        el('div', { class: 'karte-stueck' }, zahlDe(e.menge), el('small', { text: ' ' + anz(e.einheit) })),
         zt ? el('div', { class: 'karte-zaehl', text: zt }) : null
       )
     );
@@ -827,21 +869,42 @@
     banner.classList.toggle('fehlt', !!a && !a.zaehleinheit);
     banner.classList.toggle('waehlbar', !!(a && a.waehlbar));
     $('zb-einheit').textContent = a && a.zaehleinheit ? grossEinheit(a.zaehleinheit) : 'EINHEIT WÄHLEN';
-    $('zb-inhalt').textContent = lose ? '(je ' + zahlDe(a.zaehlinhalt) + ' ' + a.einheit + ')' : '';
+    $('zb-inhalt').textContent = lose ? jeText(a, a.zaehlinhalt) : '';
     $('zb-aendern').classList.toggle('versteckt', !(a && a.waehlbar));
     var m = mengeBerechnen();
-    $('zb-ergebnis').textContent = lose && m && (zustand.gezaehlt || zustand.lose) ? '= ' + zahlDe(m.menge) + ' ' + a.einheit : '';
+    var zuViel = !!(m && m.zuViel);
+    var erg = $('zb-ergebnis');
+    leeren(erg);
+    if (lose && m && (zustand.gezaehlt || zustand.lose)) {
+      if (zuViel) erg.textContent = 'lose max. ' + (a.loseInhalt - 1) + ' ' + anz(a.loseEinheit);
+      else if (packLose(a)) {
+        erg.appendChild(document.createTextNode('= ' + zahlDe(m.menge) + ' ' + anz(a.einheit)));
+        erg.appendChild(el('small', { class: 'zb-stueck', text: ' (' + loseGesamtText(a, m) + ')' }));
+      }
+      else erg.textContent = ergebnisText(a, m);
+    }
+    erg.classList.toggle('zu-viel', zuViel);
+    bannerEng();
 
     $('f-stueck').textContent = zustand.gezaehlt;
     $('f-lose').textContent = zustand.lose;
-    $('mf-einheit').textContent = a ? a.zaehleinheit : '';
-    $('mf-lose-einheit').textContent = a ? a.einheit : '';
+    $('mf-einheit').textContent = a ? anz(a.zaehleinheit) : '';
+    $('mf-lose-einheit').textContent = a ? anz(loseEinheitVon(a)) : '';
     var feld = lose ? zustand.feld : 'gezaehlt';
     $('feld-gezaehlt').classList.toggle('aktiv', feld === 'gezaehlt');
     $('feld-lose').classList.toggle('aktiv', feld === 'lose');
     $('feld-gezaehlt').setAttribute('aria-pressed', feld === 'gezaehlt' ? 'true' : 'false');
     $('feld-lose').setAttribute('aria-pressed', feld === 'lose' ? 'true' : 'false');
     $('btn-komma').classList.toggle('versteckt', !dezimalErlaubt(feldEinheit(feld)));
+  }
+
+  /* Schmale Geräte: passt „PACK (je 100 Stück)“ nicht neben das Ergebnis, steht „(je …)“ über der Einheit
+     (statt „Zählen in:“) – abgeschnitten wird die Umrechnung nie. */
+  function bannerEng() {
+    var banner = $('zaehl-banner'), zeile = banner.querySelector('.zb-zeile');
+    banner.classList.remove('eng');
+    if (!$('zb-inhalt').textContent || !zeile.clientWidth) return;
+    if (zeile.scrollWidth > zeile.clientWidth + 1) banner.classList.add('eng');
   }
 
   function zeigeErfassen() {
@@ -882,7 +945,8 @@
 
   /* Artikel steht fest: weiter zur Mengeneingabe */
   function artikelUebernehmen(a, scanWert) {
-    var gleich = zustand.artikel && zustand.artikel.zaehleinheit === a.zaehleinheit && zustand.artikel.einheit === a.einheit;
+    var gleich = zustand.artikel && zustand.artikel.zaehleinheit === a.zaehleinheit && zustand.artikel.einheit === a.einheit &&
+      zustand.artikel.zaehlinhalt === a.zaehlinhalt && loseEinheitVon(zustand.artikel) === loseEinheitVon(a) && loseTeiler(zustand.artikel) === loseTeiler(a);
     var behalten = zustand.schritt === 'stueck' && gleich;
     zustand.artikel = a;
     zustand.nummer = a.nummer;
@@ -900,7 +964,7 @@
   function einheitDialog(titel, vorweg, abbrechenText) {
     var raster = el('div', { class: 'einheiten-raster' });
     EINHEITEN_WAHL.forEach(function (e) {
-      raster.appendChild(dialogWahl(e, { class: 'knopf knopf-neutral einheit-wahl', 'data-einheit': e }, e));
+      raster.appendChild(dialogWahl(e, { class: 'knopf knopf-neutral einheit-wahl', 'data-einheit': e }, anz(e)));
     });
     return dialog({
       titel: titel,
@@ -914,7 +978,7 @@
       el('p', { class: 'dialog-artikel', text: a.nummer + (a.kurztext ? ' – ' + a.kurztext : '') })
     ]).then(function (e) {
       if (!e) return null;
-      a.einheit = e; a.zaehleinheit = e; a.zaehlinhalt = 1; a.einheitGewaehlt = true; a.waehlbar = true;
+      a.einheit = e; a.zaehleinheit = e; a.zaehlinhalt = 1; a.loseEinheit = ''; a.loseInhalt = 1; a.einheitGewaehlt = true; a.waehlbar = true;
       return a;
     });
   }
@@ -926,7 +990,7 @@
       el('span', { class: 'wahl-kopf' }, el('span', { class: 'wahl-lieferant', text: a.lieferant || 'ohne Lieferant' }),
         el('span', { class: 'wahl-nummer', text: a.nummer })),
       el('span', { class: 'wahl-text', text: a.kurztext || '–' }),
-      el('span', { class: 'wahl-einheit', text: 'Zählen in ' + (a.zaehleinheit ? a.zaehleinheit + (mitLose(a) ? ' (je ' + zahlDe(a.zaehlinhalt) + ' ' + a.einheit + ')' : '') : '? (Einheit fehlt)') }));
+      el('span', { class: 'wahl-einheit', text: 'Zählen in ' + (a.zaehleinheit ? anz(a.zaehleinheit) + (mitLose(a) ? ' ' + jeText(a, a.zaehlinhalt) : '') : '? (Einheit fehlt)') }));
   }
 
   /* Nummer (gescannt oder getippt) nachschlagen und ggf. nachfragen. Liefert true, wenn ein Artikel gewählt wurde. */
@@ -1115,6 +1179,8 @@
       a.einheit = e;
       a.zaehleinheit = e;
       a.zaehlinhalt = 1;
+      a.loseEinheit = '';
+      a.loseInhalt = 1;
       if (a.inListe) a.einheitGewaehlt = true;
       if (!dezimalErlaubt(e)) zustand.gezaehlt = zustand.gezaehlt.split(',')[0].replace(/^0+/, '');
       zustand.lose = '';
@@ -1220,7 +1286,7 @@
       if (a && a.zaehleinheit === 'Stück' && a.einheit === 'Stück') zustand.gezaehlt = stueck;
     } else if (a) {
       zustand.gezaehlt = eingabeText(entwurf.gezaehlt, dezimalErlaubt(a.zaehleinheit));
-      zustand.lose = mitLose(a) ? eingabeText(entwurf.lose, dezimalErlaubt(a.einheit)) : '';
+      zustand.lose = mitLose(a) ? eingabeText(entwurf.lose, dezimalErlaubt(loseEinheitVon(a))) : '';
       zustand.scanWert = kurz(entwurf.scanWert, 250);
     }
     if (istFoto) {
@@ -1423,8 +1489,16 @@
     var m = mengeBerechnen();
     if (!m || !(m.menge > 0)) {
       $('mengen').classList.add('fehler');
-      fehlerMeldung(mitLose(a) ? 'Bitte eintippen, wie viele ' + a.zaehleinheit + ' (und ggf. wie viel lose) gezählt wurden.'
-        : 'Bitte die Menge in ' + a.zaehleinheit + ' eintippen (mehr als 0).');
+      fehlerMeldung(mitLose(a) ? 'Bitte eintippen, wie viele ' + anz(a.zaehleinheit) + ' (und ggf. wie viel lose) gezählt wurden.'
+        : 'Bitte die Menge in ' + anz(a.zaehleinheit) + ' eintippen (mehr als 0).');
+      return;
+    }
+    if (m.zuViel) {
+      // nicht still umrechnen: ein Tippfehler (400 statt 40) würde sonst zu 4 Pack mehr
+      $('mengen').classList.add('fehler');
+      zustand.feld = 'lose';
+      zeigeMenge();
+      fehlerMeldung(zuVielText(a));
       return;
     }
 
@@ -1447,6 +1521,7 @@
       hatFoto: !!foto,
       thumb: foto ? foto.thumb : ''
     };
+    if (packLose(a)) { eintrag.loseEinheit = a.loseEinheit; eintrag.loseInhalt = a.loseInhalt; }
     var schonDa = nummer ? gleicheNummer(nummer, eintrag.lieferant, -1) : 0;
     var vorher = { schritt: zustand.schritt, nummer: zustand.nummer, artikel: a, gezaehlt: zustand.gezaehlt, lose: zustand.lose,
       feld: zustand.feld, foto: foto, bemerkung: $('f-beschreibung').value, scanWert: zustand.scanWert };
@@ -1473,7 +1548,7 @@
       zustand.eintraege.push(eintrag);
       zeigeEintraege();
       vibrieren(80);
-      var zt = mitLose(a) ? zahlDe(eintrag.gezaehlt) + ' ' + eintrag.zaehleinheit + (eintrag.lose ? ' + ' + zahlDe(eintrag.lose) + ' ' + eintrag.einheit : '') + ' = ' : '';
+      var zt = mitLose(eintrag) ? zahlDe(eintrag.gezaehlt) + ' ' + anz(eintrag.zaehleinheit) + (eintrag.lose ? ' + ' + zahlDe(eintrag.lose) + ' ' + anz(loseEinheitVon(eintrag)) : '') + ' = ' : '';
       erfolg(['✓ ' + (nummer || 'Foto-Artikel'), '· ' + zt + mengeText(eintrag)],
         schonDa ? 'bereits ' + schonDa + '× erfasst' : '',
         function () { rueckgaengig(eintrag); });
@@ -1522,8 +1597,8 @@
     var roh = eintragFinden(id);
     if (!roh) return;
     var e = eintragNormal(roh);
-    var mitLoseFeld = !!e.zaehleinheit && e.zaehleinheit !== e.einheit;
-    var dezG = dezimalErlaubt(e.zaehleinheit), dezL = dezimalErlaubt(e.einheit);
+    var mitLoseFeld = mitLose(e);
+    var dezG = dezimalErlaubt(e.zaehleinheit), dezL = dezimalErlaubt(loseEinheitVon(e));
     var fNummer = el('input', { class: 'eingabe', type: 'text', id: 'b-nummer', autocomplete: 'off', autocapitalize: 'characters', autocorrect: 'off', spellcheck: 'false', maxlength: '250' });
     var fGezaehlt = zahlFeldEingabe('b-gezaehlt', dezG);
     var fLose = mitLoseFeld ? zahlFeldEingabe('b-lose', dezL) : null;
@@ -1537,11 +1612,11 @@
     function rechnen() {
       var g = zahlLesen(fGezaehlt.value, dezG), l = fLose ? zahlLesen(fLose.value, dezL) : 0;
       if (isNaN(g) || isNaN(l)) return null;
-      return { gezaehlt: g, lose: fLose ? l : null, menge: runden(g * (e.inhalt || 1) + l) };
+      return mengeAus(e, e.inhalt || 1, g, l);
     }
     function zeigen() {
       var r = rechnen();
-      ergebnis.textContent = r ? '= ' + zahlDe(r.menge) + ' ' + e.einheit : '';
+      ergebnis.textContent = !r ? '' : r.zuViel ? 'Lose höchstens ' + (e.loseInhalt - 1) + ' ' + anz(e.loseEinheit) : ergebnisText(e, r);
     }
     fGezaehlt.addEventListener('input', zeigen);
     if (fLose) fLose.addEventListener('input', zeigen);
@@ -1549,9 +1624,9 @@
     var inhalt = [
       el('p', { text: [e.kurztext, e.lieferant || e.hersteller, datumText(e.ts) + ' ' + zeitText(e.ts)].filter(Boolean).join(' · ') }),
       el('label', { class: 'feld-label', for: 'b-nummer', text: 'Artikelnummer' }), fNummer,
-      el('label', { class: 'feld-label', for: 'b-gezaehlt', text: 'Gezählt in ' + e.zaehleinheit + (mitLoseFeld ? ' (je ' + zahlDe(e.inhalt) + ' ' + e.einheit + ')' : '') }), fGezaehlt
+      el('label', { class: 'feld-label', for: 'b-gezaehlt', text: 'Gezählt in ' + anz(e.zaehleinheit) + (mitLoseFeld ? ' ' + jeText(e, e.inhalt) : '') }), fGezaehlt
     ];
-    if (fLose) inhalt.push(el('label', { class: 'feld-label', for: 'b-lose', text: '+ lose in ' + e.einheit }), fLose);
+    if (fLose) inhalt.push(el('label', { class: 'feld-label', for: 'b-lose', text: '+ lose in ' + anz(loseEinheitVon(e)) }), fLose);
     inhalt.push(ergebnis, el('label', { class: 'feld-label', for: 'b-bemerkung', text: 'Beschreibung' }), fBem, fehler);
     dialog({
       titel: 'Eintrag bearbeiten',
@@ -1571,6 +1646,11 @@
               fGezaehlt.classList.add('fehler');
               if (fLose) fLose.classList.add('fehler');
               fehler.textContent = (dezG || dezL ? 'Menge: Zahl mit höchstens 3 Nachkommastellen' : 'Menge: nur ganze Zahlen') + ', zusammen mehr als 0.';
+              return false;
+            }
+            if (r.zuViel) {
+              fLose.classList.add('fehler');
+              fehler.textContent = zuVielText(e);
               return false;
             }
             return true;
@@ -1593,7 +1673,10 @@
         // Einheiten bleiben, wie gezählt wurde; Kennzeichnung passend zur neuen Nummer
         var erg = neu.nummer ? nachschlagen(neu.nummer) : { stufe: 'keine', treffer: [] };
         var exakt = erg.stufe === 'nummer' || erg.stufe === 'bestell' || erg.stufe === 'ean';
-        var passt = exakt ? erg.treffer.filter(function (t) { return t.zaehleinheit === e.zaehleinheit && t.einheit === e.einheit; }) : [];
+        var passt = exakt ? erg.treffer.filter(function (t) {
+          return t.zaehleinheit === e.zaehleinheit && t.einheit === e.einheit && loseEinheitVon(t) === loseEinheitVon(e) && loseTeiler(t) === loseTeiler(e) &&
+            (!mitLose(e) || t.zaehlinhalt === e.inhalt);
+        }) : [];
         var bevorzugt = passt.filter(function (t) { return t.lieferant === e.lieferant; })[0] || (passt.length === 1 ? passt[0] : null);
         if (bevorzugt) {
           neu.nummer = bevorzugt.nummer;
@@ -1777,7 +1860,7 @@
     return dateiSicher(e.geraet || zustand.geraet) + '_' + ('0000' + e.id).slice(-Math.max(4, String(e.id).length)) + '.jpg';
   }
   var CSV_KOPF = ['Datum', 'Uhrzeit', 'Gerät/Mitarbeiter', 'Lieferant', 'Artikelnummer', 'Kurztext', 'Gezählt', 'Zähleinheit',
-    'Inhalt je Zähleinheit', 'Lose', 'Menge', 'Einheit (SmartHandwerk)', 'In Artikelliste (ja/nein)', 'Hinweis', 'Bemerkung', 'Foto-Dateiname'];
+    'Inhalt je Zähleinheit', 'Lose', 'Lose-Einheit', 'Menge', 'Einheit (SmartHandwerk)', 'In Artikelliste (ja/nein)', 'Hinweis', 'Bemerkung', 'Foto-Dateiname'];
   function csvErzeugen(eintraege) {
     var zeilen = [CSV_KOPF.join(';')];
     eintraege.forEach(function (roh) {
@@ -1791,8 +1874,10 @@
         csvFeld(e.kurztext || ''),
         zahlDe(e.gezaehlt),
         csvFeld(e.zaehleinheit || ''),
-        zahlDe(e.inhalt),
+        // Inhalt und Lose stehen in der Lose-Einheit: 3 Pack, Inhalt 100, Lose 40 Stück = 3,4 Pack
+        zahlDe(packLose(e) ? e.loseInhalt : e.inhalt),
         e.lose == null ? '' : zahlDe(e.lose),
+        csvFeld(packLose(e) ? e.loseEinheit : (e.einheitSh || e.einheit || '')),
         zahlDe(e.menge),
         csvFeld(e.einheitSh || e.einheit || ''),
         e.inListe === true ? 'ja' : e.inListe === false ? 'nein' : '',
@@ -2543,6 +2628,7 @@
       try { ANDROID.appEinstellungen(); } catch (e) { /* egal */ }
     });
     document.addEventListener('visibilitychange', kameraAbgleichen);
+    window.addEventListener('resize', bannerEng);
     window.addEventListener('pagehide', function () { if (scan.aktiv) kameraStoppen(); });
     window.addEventListener('pageshow', function (ev) { if (ev.persisted) kameraAbgleichen(); });
     document.addEventListener('pointerdown', tonFreischalten, true);
