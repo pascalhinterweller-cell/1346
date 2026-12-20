@@ -899,12 +899,15 @@
   }
 
   /* Schmale Geräte: passt „PACK (je 100 Stück)“ nicht neben das Ergebnis, steht „(je …)“ über der Einheit
-     (statt „Zählen in:“) – abgeschnitten wird die Umrechnung nie. */
+     (statt „Zählen in:“). Reicht auch das nicht (z. B. „= 12,983 Pack“ bei 320 px), wird das Ergebnis
+     kleiner geschrieben – die Vorgabe „PACK (je 59 Stück)“ wird nicht abgeschnitten. */
   function bannerEng() {
-    var banner = $('zaehl-banner'), zeile = banner.querySelector('.zb-zeile');
+    var banner = $('zaehl-banner'), zeile = banner.querySelector('.zb-zeile'), erg = $('zb-ergebnis');
     banner.classList.remove('eng');
+    erg.style.fontSize = '';
     if (!$('zb-inhalt').textContent || !zeile.clientWidth) return;
     if (zeile.scrollWidth > zeile.clientWidth + 1) banner.classList.add('eng');
+    for (var px = 22; px >= 12 && zeile.scrollWidth > zeile.clientWidth + 1; px -= 2) erg.style.fontSize = px + 'px';
   }
 
   function zeigeErfassen() {

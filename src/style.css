@@ -434,7 +434,7 @@ main {
 .zb-ergebnis { flex: 0 0 auto; font-size: 24px; font-weight: 900; white-space: nowrap; }
 .zb-ergebnis:empty { display: none; }
 .zb-ergebnis { text-align: right; line-height: 1.05; }
-.zb-ergebnis .zb-stueck { display: block; font-size: 17px; font-weight: 800; }
+.zb-ergebnis .zb-stueck { display: block; font-size: .71em; font-weight: 800; }
 .zaehl-banner.eng .zb-label { display: none; }
 .zaehl-banner.eng .zb-zeile { display: flex; flex-direction: column-reverse; }
 .zaehl-banner.eng .zb-inhalt { font-size: 17px; line-height: 1.1; }
