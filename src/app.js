@@ -1602,6 +1602,10 @@
           neu.inListe = true;
           neu.hinweis = 'Nummer nachträglich geändert';
         } else {
+          // Kurztext/Lieferant des alten Artikels dürfen nicht unter der neuen Nummer stehen bleiben
+          var einer = exakt && erg.treffer.length === 1 ? erg.treffer[0] : null;
+          neu.kurztext = einer ? einer.kurztext : '';
+          if (einer) neu.lieferant = einer.lieferant;
           neu.inListe = neu.nummer ? exakt : false;
           neu.hinweis = 'Nummer nachträglich geändert' + (exakt ? ' – Einheit bitte prüfen' : neu.nummer ? '; Nicht in Artikelliste' : '');
         }

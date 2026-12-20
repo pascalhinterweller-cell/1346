@@ -134,6 +134,11 @@ def xlsx_lesen_selbst(pfad, blatt):
                 wert = ''.join(t.text or '' for t in c.iter('{%s}t' % ns['m']))
             elif v is not None:
                 wert = v.text
+                if typ in (None, 'n'):  # Zahlzelle: wie openpyxl als Zahl liefern (Punkt = Dezimalpunkt)
+                    try:
+                        wert = float(v.text)
+                    except (TypeError, ValueError):
+                        pass
             else:
                 wert = None
             werte[spalte - 1] = wert
@@ -164,6 +169,8 @@ def zahl(wert):
         return None
     if ',' in t:
         t = t.replace('.', '').replace(',', '.')
+    elif re.fullmatch(r'-?\d{1,3}(\.\d{3})+', t):
+        return None  # „1.000“ ohne Komma: Tausend oder Eins? Nicht raten.
     return float(t)
 
 
